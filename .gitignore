@@ -1,0 +1,40 @@
+# Build artifacts (always build into /var/tmp scratch, never inside worktree)
+/target/
+**/target/
+*.o
+*.so
+*.a
+*.out
+
+# Rendered media, audio caches, and model weights
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.cowrie
+*.fs2p
+*.codes.bin
+*.safetensors
+*.pth
+*.pt
+*.onnx
+*.bin
+*.npy
+*.tsv
+
+# Python / Node / OS / Editor scratch
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.DS_Store
+*.swp
+*.log

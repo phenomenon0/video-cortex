@@ -1,0 +1,2020 @@
+{
+  "version": 1,
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "scenes": [
+    {
+      "id": "s1_editorial_hash",
+      "overlap_prev_frames": 0,
+      "transition": "cut",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "duration_frames": 60,
+          "bg_color": "#F6F1E7"
+        },
+        "fonts": {},
+        "backdrops": [
+          {
+            "type": "solid",
+            "color": "#F6F1E7"
+          },
+          {
+            "type": "dot_grid",
+            "spacing": 26,
+            "radius": 1.15,
+            "color": "#C9BDA6",
+            "opacity": 0.46
+          },
+          {
+            "type": "linear_gradient",
+            "start": [
+              0,
+              0
+            ],
+            "end": [
+              0,
+              1
+            ],
+            "stops": [
+              {
+                "offset": 0,
+                "color": "#FFFFFF33"
+              },
+              {
+                "offset": 1,
+                "color": "#DED2BC38"
+              }
+            ]
+          }
+        ],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "id": "s1-root",
+            "style": {
+              "width": 1920,
+              "height": 1080,
+              "padding": [
+                52,
+                88,
+                44,
+                88
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "flex_box",
+                "style": {
+                  "width": "100%",
+                  "flex_direction": "row",
+                  "justify_content": "space_between",
+                  "align_items": "center"
+                },
+                "children": [
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "flex_direction": "row",
+                      "align_items": "center",
+                      "gap": 16
+                    },
+                    "children": [
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "padding": [
+                            6,
+                            14
+                          ]
+                        },
+                        "fill": "#151821",
+                        "border_radius": 6,
+                        "children": [
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "bold",
+                            "font_size": 14,
+                            "letter_spacing": 1.1,
+                            "color": "#FFE24A",
+                            "text": "CHAPTER 01  ·  CANONICAL IDENTITY"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_weight": "semibold",
+                        "font_size": 14,
+                        "letter_spacing": 0.8,
+                        "color": "#6B6559",
+                        "text": "WORLD 01  ·  VOX EDITORIAL PAPER"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "padding": [
+                        6,
+                        14
+                      ]
+                    },
+                    "fill": "#EFE7D6",
+                    "stroke": "#C9BDA6",
+                    "stroke_width": 1.2,
+                    "border_radius": 999,
+                    "children": [
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_weight": "bold",
+                        "font_size": 13,
+                        "color": "#474239",
+                        "text": "SCENE 01 / 03  ·  0.0s – 2.0s"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "flex_box",
+                "id": "s1-hero-card",
+                "style": {
+                  "width": 1744,
+                  "padding": [
+                    56,
+                    72,
+                    52,
+                    72
+                  ],
+                  "gap": 44,
+                  "align_items": "center",
+                  "justify_content": "center"
+                },
+                "transform": {
+                  "translate_y": {
+                    "spring": {
+                      "from": 24,
+                      "to": 0,
+                      "start_frame": 0,
+                      "stiffness": 180,
+                      "damping": 22,
+                      "mass": 1,
+                      "initial_velocity": 0
+                    }
+                  }
+                },
+                "opacity": {
+                  "input": [
+                    0,
+                    10
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "ease_out_cubic",
+                  "clamp": true
+                },
+                "fill": "#FFFDF9",
+                "stroke": "#1E222B",
+                "stroke_width": 2,
+                "border_radius": 18,
+                "shadow": {
+                  "offset_x": 0,
+                  "offset_y": 18,
+                  "blur": 32,
+                  "color": "#1518211E"
+                },
+                "children": [
+                  {
+                    "type": "text",
+                    "font_family": "mono",
+                    "font_weight": "bold",
+                    "font_size": 14,
+                    "letter_spacing": 2,
+                    "color": "#64748B",
+                    "text": "AXIOM 01  ·  CRYPTOGRAPHIC SERIALIZATION"
+                  },
+                  {
+                    "type": "rich_text",
+                    "id": "s1-rich-headline",
+                    "style": {
+                      "width": 1520
+                    },
+                    "font_family": "serif",
+                    "font_weight": "regular",
+                    "font_size": 68,
+                    "line_height": 1.28,
+                    "color": "#151821",
+                    "align": "center",
+                    "spans": [
+                      {
+                        "text": "A hash signs a "
+                      },
+                      {
+                        "font_weight": "bold",
+                        "color": "#151821",
+                        "highlight_color": "#FFE24A",
+                        "highlight_progress": {
+                          "input": [
+                            10,
+                            24
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "highlight_skew_deg": -7.5,
+                        "underline_color": "#059669",
+                        "underline_progress": {
+                          "input": [
+                            14,
+                            26
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "text": "spelling"
+                      },
+                      {
+                        "text": ", never a "
+                      },
+                      {
+                        "font_weight": "bold",
+                        "italic": true,
+                        "color": "#DC2626",
+                        "strike_color": "#DC2626",
+                        "strike_progress": {
+                          "input": [
+                            24,
+                            38
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "text": "meaning"
+                      },
+                      {
+                        "text": "."
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "width": "100%",
+                      "flex_direction": "row",
+                      "justify_content": "space_between",
+                      "align_items": "center",
+                      "padding": [
+                        8,
+                        48
+                      ]
+                    },
+                    "children": [
+                      {
+                        "type": "flex_box",
+                        "id": "s1-payload-a",
+                        "style": {
+                          "width": 560,
+                          "padding": [
+                            18,
+                            24
+                          ],
+                          "gap": 10,
+                          "align_items": "start"
+                        },
+                        "transform": {
+                          "translate_y": {
+                            "spring": {
+                              "from": 18,
+                              "to": 0,
+                              "start_frame": 10,
+                              "stiffness": 200,
+                              "damping": 20,
+                              "mass": 1,
+                              "initial_velocity": 0
+                            }
+                          }
+                        },
+                        "opacity": {
+                          "input": [
+                            10,
+                            20
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "fill": "#F0FDF4",
+                        "stroke": "#34D399",
+                        "stroke_width": 1.8,
+                        "border_radius": 12,
+                        "shadow": {
+                          "offset_x": 0,
+                          "offset_y": 8,
+                          "blur": 16,
+                          "color": "#15182118"
+                        },
+                        "children": [
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "bold",
+                            "font_size": 12.5,
+                            "letter_spacing": 1.1,
+                            "color": "#059669",
+                            "text": "SPELLING A  ·  CANONICAL ORDER"
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "bold",
+                            "font_size": 24,
+                            "color": "#151821",
+                            "text": "{\"a\":1,\"b\":2}"
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "medium",
+                            "font_size": 14,
+                            "color": "#475569",
+                            "text": "sha256: 43258cff783fe703...8292777"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "width": 240,
+                          "height": 112,
+                          "justify_content": "center",
+                          "align_items": "center"
+                        },
+                        "children": [
+                          {
+                            "type": "connector",
+                            "from_id": "s1-payload-a",
+                            "from_port": "right",
+                            "to_id": "s1-payload-b",
+                            "to_port": "left",
+                            "routing": "curved_bezier",
+                            "stroke_color": "#DC2626",
+                            "stroke_width": 2.6,
+                            "dash": [
+                              7,
+                              5
+                            ],
+                            "arrow_end": true,
+                            "arrow_size": 11,
+                            "trim_end": {
+                              "input": [
+                                18,
+                                34
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_out_cubic",
+                              "clamp": true
+                            },
+                            "label": "≠ DIGEST"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "flex_box",
+                        "id": "s1-payload-b",
+                        "style": {
+                          "width": 560,
+                          "padding": [
+                            18,
+                            24
+                          ],
+                          "gap": 10,
+                          "align_items": "start"
+                        },
+                        "transform": {
+                          "translate_y": {
+                            "spring": {
+                              "from": 18,
+                              "to": 0,
+                              "start_frame": 16,
+                              "stiffness": 200,
+                              "damping": 20,
+                              "mass": 1,
+                              "initial_velocity": 0
+                            }
+                          }
+                        },
+                        "opacity": {
+                          "input": [
+                            16,
+                            26
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "fill": "#FEF2F2",
+                        "stroke": "#FB7185",
+                        "stroke_width": 1.8,
+                        "border_radius": 12,
+                        "shadow": {
+                          "offset_x": 0,
+                          "offset_y": 8,
+                          "blur": 16,
+                          "color": "#15182118"
+                        },
+                        "children": [
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "bold",
+                            "font_size": 12.5,
+                            "letter_spacing": 1.1,
+                            "color": "#DC2626",
+                            "text": "SPELLING B  ·  SWAPPED KEYS"
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "bold",
+                            "font_size": 24,
+                            "color": "#151821",
+                            "text": "{\"b\":2,\"a\":1}"
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "medium",
+                            "font_size": 14,
+                            "color": "#475569",
+                            "text": "sha256: 3fb75453225c732a...fe5a09f"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "width": "100%",
+                      "flex_direction": "row",
+                      "justify_content": "space_between",
+                      "align_items": "center",
+                      "padding": [
+                        4,
+                        48,
+                        0,
+                        48
+                      ]
+                    },
+                    "children": [
+                      {
+                        "type": "text",
+                        "font_family": "sans",
+                        "font_weight": "medium",
+                        "font_size": 19,
+                        "color": "#475569",
+                        "text": "Canonical encoding makes logical equivalence imply byte-for-byte identity."
+                      },
+                      {
+                        "type": "stamp_slam",
+                        "id": "s1-canonical-stamp",
+                        "text": "CANONICAL · 1-TO-1",
+                        "start_frame": 35,
+                        "color": "#059669",
+                        "bg_color": "#ECFDF5EB",
+                        "rotate_deg": -6.5,
+                        "font_size": 27,
+                        "border_width": 4.5,
+                        "letter_spacing": 2.2,
+                        "pad_x": 26,
+                        "pad_y": 12
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "progress_bar",
+                "style": {
+                  "width": 1744,
+                  "height": 6
+                },
+                "progress": {
+                  "input": [
+                    0,
+                    59
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "track_color": "#DFD5C2",
+                "fill_color": "#151821",
+                "fill_color_end": "#059669",
+                "border_radius": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "s2_sha256_avalanche",
+      "overlap_prev_frames": 10,
+      "transition": "crossfade",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "duration_frames": 60,
+          "bg_color": "#090E1A"
+        },
+        "fonts": {},
+        "backdrops": [
+          {
+            "type": "solid",
+            "color": "#090E1A"
+          },
+          {
+            "type": "radial_gradient",
+            "center": [
+              0.62,
+              0.54
+            ],
+            "radius": 0.62,
+            "stops": [
+              {
+                "offset": 0,
+                "color": "#1C3B6E68"
+              },
+              {
+                "offset": 0.55,
+                "color": "#0E1C3635"
+              },
+              {
+                "offset": 1,
+                "color": "#090E1A00"
+              }
+            ]
+          },
+          {
+            "type": "math_grid",
+            "spacing": 72,
+            "subdivisions": 2,
+            "grid_color": "#1E2F4F",
+            "sub_grid_color": "#142038",
+            "opacity": 0.56,
+            "show_axes": false
+          }
+        ],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "id": "s2-root",
+            "style": {
+              "width": 1920,
+              "height": 1080,
+              "padding": [
+                42,
+                72,
+                36,
+                72
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "flex_box",
+                "style": {
+                  "width": "100%",
+                  "flex_direction": "row",
+                  "justify_content": "space_between",
+                  "align_items": "center"
+                },
+                "children": [
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "gap": 8,
+                      "align_items": "start"
+                    },
+                    "children": [
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "flex_direction": "row",
+                          "align_items": "center",
+                          "gap": 14
+                        },
+                        "children": [
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "padding": [
+                                4,
+                                12
+                              ]
+                            },
+                            "fill": "#0A2B40",
+                            "stroke": "#38BDF8",
+                            "stroke_width": 1.2,
+                            "border_radius": 6,
+                            "children": [
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "bold",
+                                "font_size": 13,
+                                "letter_spacing": 1,
+                                "color": "#7DD3FC",
+                                "text": "SHA-256 AVALANCHE  ·  256-BIT DIGEST MATRIX"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "medium",
+                            "font_size": 13,
+                            "letter_spacing": 0.7,
+                            "color": "#64748B",
+                            "text": "WORLD 02  ·  3B1B DARK VECTOR STAGE"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "text",
+                        "font_family": "serif",
+                        "font_weight": "bold",
+                        "font_size": 42,
+                        "color": "#F8FAFC",
+                        "text": "Swap Two JSON Keys, Flip 131 of 256 Bits"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "padding": [
+                        10,
+                        20
+                      ],
+                      "gap": 2,
+                      "align_items": "center"
+                    },
+                    "fill": "#0E1A30",
+                    "stroke": "#34D399",
+                    "stroke_width": 1.5,
+                    "border_radius": 12,
+                    "shadow": {
+                      "offset_x": 0,
+                      "offset_y": 8,
+                      "blur": 18,
+                      "color": "#10B9812E"
+                    },
+                    "children": [
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_weight": "semibold",
+                        "font_size": 11.5,
+                        "letter_spacing": 1.1,
+                        "color": "#94A3B8",
+                        "text": "HAMMING DISTANCE"
+                      },
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_weight": "bold",
+                        "font_size": 30,
+                        "color": "#34D399",
+                        "counter": {
+                          "value": {
+                            "input": [
+                              17,
+                              45
+                            ],
+                            "output": [
+                              0,
+                              131
+                            ],
+                            "easing": "ease_in_out_cubic",
+                            "clamp": true
+                          },
+                          "decimals": 0,
+                          "prefix": "",
+                          "suffix": " / 256"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "flex_box",
+                "style": {
+                  "width": 1776,
+                  "height": 812,
+                  "flex_direction": "row",
+                  "gap": 40,
+                  "align_items": "center",
+                  "justify_content": "space_between"
+                },
+                "children": [
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "width": 684,
+                      "height": 790,
+                      "justify_content": "space_between",
+                      "align_items": "center",
+                      "gap": 18
+                    },
+                    "children": [
+                      {
+                        "type": "flex_box",
+                        "id": "s2-digest-a",
+                        "style": {
+                          "width": "100%",
+                          "padding": [
+                            18,
+                            22
+                          ],
+                          "gap": 10,
+                          "align_items": "start"
+                        },
+                        "transform": {
+                          "translate_x": {
+                            "spring": {
+                              "from": -24,
+                              "to": 0,
+                              "start_frame": 4,
+                              "stiffness": 185,
+                              "damping": 20,
+                              "mass": 1,
+                              "initial_velocity": 0
+                            }
+                          }
+                        },
+                        "opacity": {
+                          "input": [
+                            4,
+                            14
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "fill": "#0F182B",
+                        "stroke": "#38BDF8",
+                        "stroke_width": 1.5,
+                        "border_radius": 14,
+                        "shadow": {
+                          "offset_x": 0,
+                          "offset_y": 10,
+                          "blur": 20,
+                          "color": "#00000066"
+                        },
+                        "children": [
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "width": "100%",
+                              "flex_direction": "row",
+                              "justify_content": "space_between",
+                              "align_items": "center"
+                            },
+                            "children": [
+                              {
+                                "type": "flex_box",
+                                "style": {
+                                  "padding": [
+                                    4,
+                                    10
+                                  ]
+                                },
+                                "fill": "#0A2B40",
+                                "stroke": "#38BDF8",
+                                "stroke_width": 1,
+                                "border_radius": 6,
+                                "children": [
+                                  {
+                                    "type": "text",
+                                    "font_family": "mono",
+                                    "font_weight": "bold",
+                                    "font_size": 12.5,
+                                    "letter_spacing": 0.9,
+                                    "color": "#38BDF8",
+                                    "text": "DIGEST A"
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "bold",
+                                "font_size": 20,
+                                "color": "#F8FAFC",
+                                "text": "{\"a\":1,\"b\":2}"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "gap": 2,
+                              "width": "100%"
+                            },
+                            "children": [
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "medium",
+                                "font_size": 13.5,
+                                "letter_spacing": 0.5,
+                                "color": "#94A3B8",
+                                "text": "43258cff783fe7036d8a43033f830adf"
+                              },
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "medium",
+                                "font_size": 13.5,
+                                "letter_spacing": 0.5,
+                                "color": "#64748B",
+                                "text": "c60ec037382473548ac742b888292777"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "width": "100%",
+                          "height": 62,
+                          "justify_content": "center",
+                          "align_items": "center"
+                        },
+                        "children": [
+                          {
+                            "type": "connector",
+                            "from_id": "s2-digest-a",
+                            "from_port": "bottom",
+                            "to_id": "s2-digest-b",
+                            "to_port": "top",
+                            "routing": "straight",
+                            "stroke_color": "#FBBF24",
+                            "stroke_width": 2.8,
+                            "arrow_end": true,
+                            "arrow_size": 12,
+                            "trim_end": {
+                              "input": [
+                                11,
+                                21
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_t": {
+                              "input": [
+                                11,
+                                27
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_in_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_radius": 6.5,
+                            "orb_color": "#FEF08A",
+                            "label": "REORDER KEYS"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "flex_box",
+                        "id": "s2-digest-b",
+                        "style": {
+                          "width": "100%",
+                          "padding": [
+                            18,
+                            22
+                          ],
+                          "gap": 10,
+                          "align_items": "start"
+                        },
+                        "transform": {
+                          "translate_x": {
+                            "spring": {
+                              "from": -24,
+                              "to": 0,
+                              "start_frame": 10,
+                              "stiffness": 185,
+                              "damping": 20,
+                              "mass": 1,
+                              "initial_velocity": 0
+                            }
+                          }
+                        },
+                        "opacity": {
+                          "input": [
+                            10,
+                            20
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_out_cubic",
+                          "clamp": true
+                        },
+                        "fill": "#0F182B",
+                        "stroke": "#FB7185",
+                        "stroke_width": 1.5,
+                        "border_radius": 14,
+                        "shadow": {
+                          "offset_x": 0,
+                          "offset_y": 10,
+                          "blur": 20,
+                          "color": "#00000066"
+                        },
+                        "children": [
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "width": "100%",
+                              "flex_direction": "row",
+                              "justify_content": "space_between",
+                              "align_items": "center"
+                            },
+                            "children": [
+                              {
+                                "type": "flex_box",
+                                "style": {
+                                  "padding": [
+                                    4,
+                                    10
+                                  ]
+                                },
+                                "fill": "#2D1622",
+                                "stroke": "#FB7185",
+                                "stroke_width": 1,
+                                "border_radius": 6,
+                                "children": [
+                                  {
+                                    "type": "text",
+                                    "font_family": "mono",
+                                    "font_weight": "bold",
+                                    "font_size": 12.5,
+                                    "letter_spacing": 0.9,
+                                    "color": "#FB7185",
+                                    "text": "DIGEST B"
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "bold",
+                                "font_size": 20,
+                                "color": "#F8FAFC",
+                                "text": "{\"b\":2,\"a\":1}"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "gap": 2,
+                              "width": "100%"
+                            },
+                            "children": [
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "medium",
+                                "font_size": 13.5,
+                                "letter_spacing": 0.5,
+                                "color": "#94A3B8",
+                                "text": "3fb75453225c732a76b7899ea2096dda"
+                              },
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "medium",
+                                "font_size": 13.5,
+                                "letter_spacing": 0.5,
+                                "color": "#64748B",
+                                "text": "1455189c89817239732182f73fe5a09f"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "width": "100%",
+                          "padding": [
+                            22,
+                            24
+                          ],
+                          "gap": 14
+                        },
+                        "fill": "#0D1628",
+                        "stroke": "#233657",
+                        "stroke_width": 1.5,
+                        "border_radius": 14,
+                        "children": [
+                          {
+                            "type": "rich_text",
+                            "style": {
+                              "width": 632
+                            },
+                            "font_family": "sans",
+                            "font_size": 21,
+                            "line_height": 1.45,
+                            "color": "#CBD5E1",
+                            "align": "left",
+                            "spans": [
+                              {
+                                "text": "A two-character key swap flips "
+                              },
+                              {
+                                "font_weight": "bold",
+                                "color": "#34D399",
+                                "underline_color": "#34D399",
+                                "underline_progress": {
+                                  "input": [
+                                    25,
+                                    41
+                                  ],
+                                  "output": [
+                                    0,
+                                    1
+                                  ],
+                                  "easing": "ease_out_cubic",
+                                  "clamp": true
+                                },
+                                "text": "51.2% of the digest"
+                              },
+                              {
+                                "text": ": mint tiles flip 0 → 1 and coral tiles flip 1 → 0 across the entire 16 × 16 matrix."
+                              }
+                            ]
+                          },
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "width": "100%",
+                              "flex_direction": "row",
+                              "gap": 18,
+                              "align_items": "center"
+                            },
+                            "children": [
+                              {
+                                "type": "flex_box",
+                                "style": {
+                                  "padding": [
+                                    5,
+                                    12
+                                  ]
+                                },
+                                "fill": "#0A3327",
+                                "stroke": "#34D399",
+                                "stroke_width": 1,
+                                "border_radius": 6,
+                                "children": [
+                                  {
+                                    "type": "text",
+                                    "font_family": "mono",
+                                    "font_weight": "bold",
+                                    "font_size": 12.5,
+                                    "color": "#6EE7B7",
+                                    "text": "● 0 → 1 FLIPPED (MINT)"
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "flex_box",
+                                "style": {
+                                  "padding": [
+                                    5,
+                                    12
+                                  ]
+                                },
+                                "fill": "#2D1622",
+                                "stroke": "#FB7185",
+                                "stroke_width": 1,
+                                "border_radius": 6,
+                                "children": [
+                                  {
+                                    "type": "text",
+                                    "font_family": "mono",
+                                    "font_weight": "bold",
+                                    "font_size": 12.5,
+                                    "color": "#FDA4AF",
+                                    "text": "● 1 → 0 FLIPPED (CORAL)"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex_box",
+                    "id": "s2-matrix-card",
+                    "style": {
+                      "width": 1052,
+                      "height": 796,
+                      "padding": [
+                        18,
+                        24
+                      ],
+                      "justify_content": "center",
+                      "align_items": "center"
+                    },
+                    "fill": "#0B1324",
+                    "stroke": "#243B61",
+                    "stroke_width": 1.8,
+                    "border_radius": 18,
+                    "shadow": {
+                      "offset_x": 0,
+                      "offset_y": 16,
+                      "blur": 28,
+                      "color": "#00000080"
+                    },
+                    "children": [
+                      {
+                        "type": "bit_matrix",
+                        "id": "s2-sha256-matrix",
+                        "style": {
+                          "width": 996,
+                          "height": 752
+                        },
+                        "hex_a": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777",
+                        "hex_b": "3fb75453225c732a76b7899ea2096dda1455189c89817239732182f73fe5a09f",
+                        "rows": 16,
+                        "cols": 16,
+                        "flip_progress": {
+                          "input": [
+                            17,
+                            47
+                          ],
+                          "output": [
+                            0,
+                            1
+                          ],
+                          "easing": "ease_in_out_cubic",
+                          "clamp": true
+                        },
+                        "cell_gap": 4.5,
+                        "border_radius": 5,
+                        "zero_color": "#111B2E",
+                        "one_color": "#1D3557",
+                        "flip_to_one_color": "#34D399",
+                        "flip_to_zero_color": "#FB7185",
+                        "text_color": "#E2E8F0",
+                        "readout_color": "#F8FAFC",
+                        "label_a": "SHA-256({\"a\":1,\"b\":2})",
+                        "label_b": "SHA-256({\"b\":2,\"a\":1})",
+                        "show_bits": true,
+                        "show_readout": true,
+                        "show_hex_headers": true,
+                        "glow": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "progress_bar",
+                "style": {
+                  "width": 1776,
+                  "height": 6
+                },
+                "progress": {
+                  "input": [
+                    0,
+                    59
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "track_color": "#16233C",
+                "fill_color": "#38BDF8",
+                "fill_color_end": "#34D399",
+                "border_radius": 3,
+                "glow": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "s3_blueprint_scale",
+      "overlap_prev_frames": 10,
+      "transition": "crossfade",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "duration_frames": 80,
+          "bg_color": "#071526"
+        },
+        "fonts": {},
+        "backdrops": [
+          {
+            "type": "solid",
+            "color": "#071526"
+          },
+          {
+            "type": "linear_gradient",
+            "start": [
+              0,
+              0
+            ],
+            "end": [
+              1,
+              1
+            ],
+            "stops": [
+              {
+                "offset": 0,
+                "color": "#0C274766"
+              },
+              {
+                "offset": 1,
+                "color": "#050E1A88"
+              }
+            ]
+          },
+          {
+            "type": "blueprint_grid",
+            "minor_spacing": 32,
+            "major_every": 4,
+            "minor_color": "#122B4A",
+            "major_color": "#1E4678",
+            "opacity": 0.72
+          }
+        ],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "id": "s3-root",
+            "style": {
+              "width": 1920,
+              "height": 1080,
+              "padding": [
+                40,
+                64,
+                34,
+                64
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "flex_box",
+                "style": {
+                  "width": "100%",
+                  "flex_direction": "row",
+                  "justify_content": "space_between",
+                  "align_items": "center"
+                },
+                "children": [
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "gap": 8,
+                      "align_items": "start"
+                    },
+                    "children": [
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "flex_direction": "row",
+                          "align_items": "center",
+                          "gap": 14
+                        },
+                        "children": [
+                          {
+                            "type": "flex_box",
+                            "style": {
+                              "padding": [
+                                4,
+                                12
+                              ]
+                            },
+                            "fill": "#0B2A4A",
+                            "stroke": "#38BDF8",
+                            "stroke_width": 1.3,
+                            "border_radius": 6,
+                            "children": [
+                              {
+                                "type": "text",
+                                "font_family": "mono",
+                                "font_weight": "bold",
+                                "font_size": 13,
+                                "letter_spacing": 1.1,
+                                "color": "#7DD3FC",
+                                "text": "BLUEPRINT  ·  CANONICAL BINARY SCALE FLIP"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "medium",
+                            "font_size": 13,
+                            "letter_spacing": 0.7,
+                            "color": "#7DA2CE",
+                            "text": "WORLD 03  ·  SUGIYAMA DAG × 2D LOG-LOG PLOT"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "text",
+                        "font_family": "display",
+                        "font_weight": "bold",
+                        "font_size": 40,
+                        "color": "#F0F7FF",
+                        "text": "Canonical Pipeline & Warehouse Scale Crossover (10^4 -> 10^13 Rows)"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "padding": [
+                        8,
+                        18
+                      ]
+                    },
+                    "fill": "#0A1E36",
+                    "stroke": "#38BDF8",
+                    "stroke_width": 1.2,
+                    "border_radius": 8,
+                    "children": [
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_weight": "bold",
+                        "font_size": 13.5,
+                        "color": "#BAE6FD",
+                        "text": "SCENE 03 / 03  ·  -62.2% WIRE FOOTPRINT"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "flex_box",
+                "style": {
+                  "width": 1792,
+                  "height": 816,
+                  "flex_direction": "row",
+                  "gap": 32,
+                  "align_items": "center",
+                  "justify_content": "space_between"
+                },
+                "children": [
+                  {
+                    "type": "flex_box",
+                    "id": "s3-diagram-panel",
+                    "style": {
+                      "width": 816,
+                      "height": 816,
+                      "padding": [
+                        22,
+                        26
+                      ],
+                      "gap": 14,
+                      "align_items": "center"
+                    },
+                    "fill": "#081A30E8",
+                    "stroke": "#245285",
+                    "stroke_width": 1.6,
+                    "border_radius": 16,
+                    "shadow": {
+                      "offset_x": 0,
+                      "offset_y": 16,
+                      "blur": 28,
+                      "color": "#00000077"
+                    },
+                    "children": [
+                      {
+                        "type": "flex_box",
+                        "style": {
+                          "width": "100%",
+                          "flex_direction": "row",
+                          "justify_content": "space_between",
+                          "align_items": "center"
+                        },
+                        "children": [
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "bold",
+                            "font_size": 14,
+                            "letter_spacing": 1,
+                            "color": "#7DD3FC",
+                            "text": "SUGIYAMA 4-NODE CANONICAL PIPELINE"
+                          },
+                          {
+                            "type": "text",
+                            "font_family": "mono",
+                            "font_weight": "medium",
+                            "font_size": 12.5,
+                            "color": "#6490C2",
+                            "text": "CURVED BEZIER + TRAVELING ORBS"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "diagram",
+                        "id": "s3-canonical-dag",
+                        "style": {
+                          "width": 764,
+                          "height": 726
+                        },
+                        "direction": "top_to_bottom",
+                        "width": 764,
+                        "height": 726,
+                        "layer_gap": 116,
+                        "node_gap": 64,
+                        "default_routing": "curved_bezier",
+                        "nodes": [
+                          {
+                            "id": "ingest",
+                            "width": 280,
+                            "height": 92,
+                            "rank": 0,
+                            "label": "01 · JSON INGEST",
+                            "sublabel": "45 B/row · unordered keys",
+                            "accent": "#FB7185",
+                            "fill": "#1E1426",
+                            "stroke": "#FB7185"
+                          },
+                          {
+                            "id": "canonical",
+                            "width": 270,
+                            "height": 92,
+                            "rank": 1,
+                            "label": "02 · CANONICAL SORT",
+                            "sublabel": "lexicographic key order",
+                            "accent": "#38BDF8",
+                            "fill": "#0B243D",
+                            "stroke": "#38BDF8"
+                          },
+                          {
+                            "id": "digest",
+                            "width": 270,
+                            "height": 92,
+                            "rank": 1,
+                            "label": "03 · SHA-256 SEAL",
+                            "sublabel": "256-bit content identity",
+                            "accent": "#FBBF24",
+                            "fill": "#261E0C",
+                            "stroke": "#FBBF24"
+                          },
+                          {
+                            "id": "packed",
+                            "width": 320,
+                            "height": 96,
+                            "rank": 2,
+                            "label": "04 · PACKED BINARY",
+                            "sublabel": "17 B/row · zero-copy varint",
+                            "accent": "#34D399",
+                            "fill": "#092920",
+                            "stroke": "#34D399"
+                          }
+                        ],
+                        "edges": [
+                          {
+                            "from_id": "ingest",
+                            "to_id": "canonical",
+                            "routing": "curved_bezier",
+                            "stroke_color": "#38BDF8",
+                            "stroke_width": 3,
+                            "arrow_end": true,
+                            "arrow_size": 12,
+                            "trim_end": {
+                              "input": [
+                                10,
+                                26
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_t": {
+                              "keyframes": [
+                                {
+                                  "frame": 18,
+                                  "value": 0,
+                                  "easing": "ease_in_out_cubic"
+                                },
+                                {
+                                  "frame": 46,
+                                  "value": 1,
+                                  "easing": "linear"
+                                },
+                                {
+                                  "frame": 47,
+                                  "value": 0,
+                                  "easing": "ease_in_out_cubic"
+                                },
+                                {
+                                  "frame": 76,
+                                  "value": 1,
+                                  "easing": "linear"
+                                }
+                              ]
+                            },
+                            "orb_radius": 6.5,
+                            "orb_color": "#BAE6FD",
+                            "label": "normalize"
+                          },
+                          {
+                            "from_id": "ingest",
+                            "to_id": "digest",
+                            "routing": "curved_bezier",
+                            "stroke_color": "#FBBF24",
+                            "stroke_width": 3,
+                            "arrow_end": true,
+                            "arrow_size": 12,
+                            "trim_end": {
+                              "input": [
+                                14,
+                                30
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_t": {
+                              "keyframes": [
+                                {
+                                  "frame": 22,
+                                  "value": 0,
+                                  "easing": "ease_in_out_cubic"
+                                },
+                                {
+                                  "frame": 52,
+                                  "value": 1,
+                                  "easing": "linear"
+                                },
+                                {
+                                  "frame": 53,
+                                  "value": 0,
+                                  "easing": "ease_in_out_cubic"
+                                },
+                                {
+                                  "frame": 78,
+                                  "value": 1,
+                                  "easing": "linear"
+                                }
+                              ]
+                            },
+                            "orb_radius": 6.5,
+                            "orb_color": "#FEF08A",
+                            "label": "hash"
+                          },
+                          {
+                            "from_id": "canonical",
+                            "to_id": "packed",
+                            "routing": "curved_bezier",
+                            "stroke_color": "#34D399",
+                            "stroke_width": 3,
+                            "arrow_end": true,
+                            "arrow_size": 12,
+                            "trim_end": {
+                              "input": [
+                                24,
+                                40
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_t": {
+                              "input": [
+                                32,
+                                74
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_in_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_radius": 7,
+                            "orb_color": "#A7F3D0",
+                            "label": "varint pack"
+                          },
+                          {
+                            "from_id": "digest",
+                            "to_id": "packed",
+                            "routing": "curved_bezier",
+                            "stroke_color": "#A78BFA",
+                            "stroke_width": 3,
+                            "arrow_end": true,
+                            "arrow_size": 12,
+                            "trim_end": {
+                              "input": [
+                                28,
+                                44
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_t": {
+                              "input": [
+                                36,
+                                76
+                              ],
+                              "output": [
+                                0,
+                                1
+                              ],
+                              "easing": "ease_in_out_cubic",
+                              "clamp": true
+                            },
+                            "orb_radius": 7,
+                            "orb_color": "#DDD6FE",
+                            "label": "seal frame"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "log_plot",
+                    "id": "s3-scale-log-plot",
+                    "style": {
+                      "width": 944,
+                      "height": 816
+                    },
+                    "x_min_exp": 4,
+                    "x_max_exp": 13,
+                    "y_min_exp": 5,
+                    "y_max_exp": 15,
+                    "title": "WAREHOUSE SCALE FLIP: JSON vs PACKED BINARY",
+                    "x_label": "ROWS INGESTED (LOG10 SCALE)",
+                    "y_label": "WIRE + PARSE FOOTPRINT (BYTES, LOG10)",
+                    "reveal_progress": {
+                      "input": [
+                        19,
+                        61
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "ease_out_cubic",
+                      "clamp": true
+                    },
+                    "crossover_x": 100000000,
+                    "crossover_label": "SCALE FLIP · 10^8 ROWS",
+                    "bg_color": "#081A30EB",
+                    "grid_color": "#1E4678",
+                    "minor_grid_color": "#102744",
+                    "axis_color": "#7DA2CE",
+                    "text_color": "#E2E8F0",
+                    "show_minor_grid": true,
+                    "show_legend": true,
+                    "border_radius": 16,
+                    "curves": [
+                      {
+                        "label": "JSON UTF-8 + Parse",
+                        "color": "#FB7185",
+                        "stroke_width": 3.6,
+                        "show_markers": true,
+                        "area_fill_alpha": 0.13,
+                        "points": [
+                          [
+                            10000,
+                            450000
+                          ],
+                          [
+                            100000,
+                            4500000
+                          ],
+                          [
+                            1000000,
+                            45000000
+                          ],
+                          [
+                            10000000,
+                            450000000
+                          ],
+                          [
+                            100000000,
+                            4500000000
+                          ],
+                          [
+                            1000000000,
+                            62000000000
+                          ],
+                          [
+                            10000000000,
+                            780000000000
+                          ],
+                          [
+                            100000000000,
+                            9500000000000
+                          ],
+                          [
+                            1000000000000,
+                            110000000000000
+                          ],
+                          [
+                            10000000000000,
+                            950000000000000
+                          ]
+                        ],
+                        "callouts": [
+                          {
+                            "x": 1000000000000,
+                            "y": 110000000000000,
+                            "label": "110 TB JSON",
+                            "offset": [
+                              -112,
+                              -32
+                            ]
+                          },
+                          {
+                            "x": 10000000000000,
+                            "y": 950000000000000,
+                            "label": "950 TB JSON",
+                            "offset": [
+                              -98,
+                              28
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "label": "Packed Canonical Binary",
+                        "color": "#38BDF8",
+                        "stroke_width": 3.8,
+                        "show_markers": true,
+                        "area_fill_alpha": 0.16,
+                        "points": [
+                          [
+                            10000,
+                            2800000000
+                          ],
+                          [
+                            100000,
+                            2800000000
+                          ],
+                          [
+                            1000000,
+                            2820000000
+                          ],
+                          [
+                            10000000,
+                            2970000000
+                          ],
+                          [
+                            100000000,
+                            4500000000
+                          ],
+                          [
+                            1000000000,
+                            19800000000
+                          ],
+                          [
+                            10000000000,
+                            173000000000
+                          ],
+                          [
+                            100000000000,
+                            1700000000000
+                          ],
+                          [
+                            1000000000000,
+                            17000000000000
+                          ],
+                          [
+                            10000000000000,
+                            170000000000000
+                          ]
+                        ],
+                        "callouts": [
+                          {
+                            "x": 100000000,
+                            "y": 4500000000,
+                            "label": "CROSSOVER @ 10^8",
+                            "color": "#FBBF24",
+                            "offset": [
+                              0,
+                              44
+                            ]
+                          },
+                          {
+                            "x": 10000000000000,
+                            "y": 170000000000000,
+                            "label": "170 TB PACKED (-82%)",
+                            "offset": [
+                              -126,
+                              48
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "flex_box",
+                "style": {
+                  "width": 1792,
+                  "gap": 10
+                },
+                "children": [
+                  {
+                    "type": "progress_bar",
+                    "style": {
+                      "width": 1792,
+                      "height": 6
+                    },
+                    "progress": {
+                      "input": [
+                        0,
+                        79
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "linear",
+                      "clamp": true
+                    },
+                    "track_color": "#122B4A",
+                    "fill_color": "#38BDF8",
+                    "fill_color_end": "#34D399",
+                    "border_radius": 3,
+                    "glow": true
+                  },
+                  {
+                    "type": "flex_box",
+                    "style": {
+                      "width": "100%",
+                      "flex_direction": "row",
+                      "justify_content": "space_between",
+                      "align_items": "center"
+                    },
+                    "children": [
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_size": 12.5,
+                        "color": "#6490C2",
+                        "text": "vello-motion v1.0  ·  100% HEADLESS VULKAN + TAFFY + SKRIFA + NVENC"
+                      },
+                      {
+                        "type": "text",
+                        "font_family": "mono",
+                        "font_size": 12.5,
+                        "color": "#7DD3FC",
+                        "text": "3 SCENES · 180 FRAMES · 6.00s @ 30FPS · ZERO CHROMIUM"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "audio_map": {
+    "sample_rate": 48000,
+    "duration_sec": 6,
+    "sfx_gain": 0.55,
+    "sfx": [
+      {
+        "time_sec": 0.12,
+        "kind": {
+          "type": "paper_swish"
+        },
+        "pan": -0.2,
+        "gain": 0.7
+      },
+      {
+        "time_sec": 1.1666666666666667,
+        "kind": {
+          "type": "stamp_thud"
+        },
+        "pan": 0.25,
+        "gain": 0.95
+      },
+      {
+        "time_sec": 2.2333333333333334,
+        "kind": {
+          "type": "bit_cascade",
+          "pitch_mul": 1.05
+        },
+        "pan": 0.15,
+        "gain": 0.85
+      },
+      {
+        "time_sec": 3.6666666666666665,
+        "kind": {
+          "type": "chime",
+          "freq_hz": 740,
+          "dur_s": 0.5
+        },
+        "pan": -0.3,
+        "gain": 0.65
+      },
+      {
+        "time_sec": 4.7,
+        "kind": {
+          "type": "sonar_ping",
+          "freq_hz": 920
+        },
+        "pan": 0.3,
+        "gain": 0.75
+      }
+    ]
+  }
+}
