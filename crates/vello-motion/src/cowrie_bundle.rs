@@ -886,7 +886,8 @@ fn is_path_bearing_key(lower: &str) -> bool {
             | "audio_uri"
             | "audio_url"
             | "audio_tracks"
-            | "narration"
+            | "voice_wav"
+            | "bed_wav"
             | "narration_path"
             | "narration_file"
             | "music"
@@ -912,6 +913,8 @@ fn is_path_bearing_key(lower: &str) -> bool {
             | "sprite_src"
             | "texture"
             | "texture_path"
+            | "left_texture"
+            | "right_texture"
             | "video"
             | "video_path"
             | "video_src"
@@ -959,6 +962,11 @@ fn is_display_text_key(lower: &str) -> bool {
             | "description"
             | "comment"
             | "notes"
+            | "narration"
+            | "camera_notes"
+            | "director_notes"
+            | "beat"
+            | "speaker"
     )
 }
 
@@ -967,6 +975,16 @@ fn validate_embedded_asset_uri(
     assets: &BTreeMap<String, Vec<u8>>,
     field_path: &str,
 ) -> BundleResult<()> {
+    // Built-in `procedural://` textures are pure in-memory synthesis (zero host I/O).
+    if let Some(proc_name) = raw.strip_prefix("procedural://") {
+        if !proc_name.is_empty()
+            && proc_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Ok(());
+        }
+    }
     let Some(asset_name) = raw.strip_prefix(ASSET_URI_PREFIX) else {
         return Err(BundleError::TaintedExternalPathBlocked {
             field_path: field_path.to_string(),

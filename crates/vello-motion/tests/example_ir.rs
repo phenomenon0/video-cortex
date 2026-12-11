@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use vello::Scene;
+use vello_motion::assets::{AssetLibrary, synthesize_procedural_texture};
+use vello_motion::cinema3d::parse_glb_mesh;
 use vello_motion::fonts::FontLibrary;
 use vello_motion::layout::compute_scene_layout;
-use vello_motion::load_scene_ir;
-use vello_motion::render::build_frame_scene;
+use vello_motion::render::{append_frame_scene_with_assets, build_frame_scene};
+use vello_motion::timeline::CompiledFilmTimeline;
+use vello_motion::{LoadedInput, load_input_ir, load_scene_ir};
 
 #[test]
 fn example_showcase_ir_validates_layout_and_encodes_keyframes() {
@@ -40,4 +44,145 @@ fn example_showcase_ir_validates_layout_and_encodes_keyframes() {
             .expect("build Vello scene for showcase frame");
         assert!(!scene.encoding().is_empty());
     }
+}
+
+#[test]
+fn cinema_doc_showcase_validates_film_metadata_cinema_and_assets() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ir_path = manifest_dir.join("examples/cinema_doc_showcase.json");
+    let loaded = load_input_ir(&ir_path).expect("load cinema_doc_showcase.json");
+    let mut assets = loaded.build_asset_library();
+
+    let LoadedInput::Film { ir: film, .. } = loaded else {
+        panic!("expected multi-scene FilmIr");
+    };
+    assert_eq!(film.width, 1080);
+    assert_eq!(film.height, 1920);
+    assert_eq!(film.scenes.len(), 5);
+
+    let compiled = CompiledFilmTimeline::compile(&film).expect("compile cinema film timeline");
+    assert!(compiled.total_frames > 400);
+
+    let mut fonts = FontLibrary::new(Default::default());
+    let mut scene = Scene::new();
+    for entry in &film.scenes {
+        assert!(entry.scene.meta.is_some(), "scene {} missing storyboard meta", entry.id);
+        assert!(entry.scene.cinema.is_some(), "scene {} missing cinema 3D config", entry.id);
+        scene.reset();
+        append_frame_scene_with_assets(
+            &entry.scene,
+            &mut fonts,
+            Some(&mut assets),
+            24,
+            &mut scene,
+            Some(&entry.id),
+            None,
+            1.0,
+            None,
+        )
+        .expect("encode cinema 2D overlay");
+    }
+
+    // Verify built-in procedural cinema textures decode cleanly
+    for name in [
+        "window_grid",
+        "wood_desk",
+        "topo_map",
+        "blueprint_grid",
+        "steel_door_left",
+        "steel_door_right",
+        "brushed_metal",
+        "asphalt",
+    ] {
+        let img = synthesize_procedural_texture(name).expect("procedural texture");
+        assert_eq!(img.width, 512);
+        assert_eq!(img.height, 512);
+        assert_eq!(img.rgba.len(), 512 * 512 * 4);
+    }
+
+    // Verify fail-closed asset trust enforcement on untrusted AssetLibrary
+    let untrusted = AssetLibrary::new(BTreeMap::new(), None, false);
+    assert!(untrusted.load_bytes("/etc/hosts").is_err());
+
+    // Verify canonical Cowrie untrusted trust gate allows procedural:// + meta.narration
+    // and rejects host filesystem paths inside cinema textures or voice_tracks.
+    let raw_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&ir_path).unwrap()).unwrap();
+    let empty_assets = BTreeMap::new();
+    vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+        &raw_json,
+        &empty_assets,
+        vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+    )
+    .expect("procedural:// showcase must pass untrusted Cowrie gate");
+
+    let mut hostile = raw_json.clone();
+    hostile["scenes"][0]["scene"]["cinema"]["objects"][0]["material"]["texture"] =
+        serde_json::Value::String("/etc/passwd".to_string());
+    assert!(
+        vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+            &hostile,
+            &empty_assets,
+            vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+        )
+        .is_err(),
+        "untrusted bundle must block host path in material.texture"
+    );
+}
+
+#[test]
+fn glb_binary_mesh_parser_loads_triangle_cleanly() {
+    // Construct a minimal spec-compliant binary glTF 2.0 (.glb) containing 1 triangle
+    let mut bin: Vec<u8> = Vec::new();
+    let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for p in positions {
+        for v in p {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let indices: [u16; 3] = [0, 1, 2];
+    for idx in indices {
+        bin.extend_from_slice(&idx.to_le_bytes());
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+
+    let json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": 36, "byteLength": 6}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+            ],
+            "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1}}]}}]
+        }}"#,
+        bin.len()
+    );
+    let mut json_bytes = json.into_bytes();
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
+
+    let total_len = (12 + 8 + json_bytes.len() + 8 + bin.len()) as u32;
+    let mut glb = Vec::with_capacity(total_len as usize);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&total_len.to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+
+    let mesh = parse_glb_mesh(&glb).expect("parse minimal GLB");
+    assert_eq!(mesh.vertices.len(), 3);
+    assert_eq!(mesh.indices, vec![0, 1, 2]);
+    assert_eq!(mesh.vertices[1].pos, [1.0, 0.0, 0.0]);
 }

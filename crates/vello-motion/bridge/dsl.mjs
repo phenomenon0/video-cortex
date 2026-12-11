@@ -31,7 +31,121 @@ export const Transition = Object.freeze({
   crossfade: "crossfade",
   fadeToBlack: "fade_to_black",
   wipeLeft: "wipe_left",
+  whipPanLeft: "whip_pan_left",
+  whipPanRight: "whip_pan_right",
+  whipPanUp: "whip_pan_up",
+  whipPanDown: "whip_pan_down",
+  lumaFade: "luma_fade",
+  lumaFadeBright: "luma_fade_bright",
+  opticalCrossZoom: "optical_cross_zoom",
+  dipToWhite: "dip_to_white",
+  slidePushLeft: "slide_push_left",
+  slidePushRight: "slide_push_right",
+  filmBurn: "film_burn",
+  anamorphicStreakWipe: "anamorphic_streak_wipe",
+  apertureIris: "aperture_iris",
+  filmSpliceJump: "film_splice_jump",
+  tapeDrop: "tape_drop",
+  glitchSplit: "glitch_split",
+  directionalWarp: "directional_warp",
 });
+
+export const Look = Object.freeze({
+  agxClean: "agx_clean",
+  opendrtDoc: "opendrt_doc",
+  kodak500T: "kodak_500t",
+  kodak250D: "kodak_250d",
+  barryLyndon: "barry_lyndon",
+  noir35mm: "noir_35mm",
+  archival16mm: "archival_16mm",
+  faded70s: "faded_70s",
+  bleachBypass: "bleach_bypass",
+  ektachrome: "ektachrome",
+  anamorphicTealAmber: "anamorphic_teal_amber",
+  twoStripVintage: "two_strip_vintage",
+  vhs98: "vhs_98",
+  newsroomCrt: "newsroom_crt",
+  chiaroscuroPortrait: "chiaroscuro_portrait",
+  banknoteEngraving: "banknote_engraving",
+});
+
+export const FilmStock = Object.freeze({
+  none: "none",
+  kodak500T: "kodak_500t",
+  kodak250D: "kodak_250d",
+  eastman5254: "eastman_5254",
+  bwPanNoir: "bw_pan_noir",
+  bwOrtho: "bw_ortho",
+  ektachrome100: "ektachrome_100",
+  aerochromeIr: "aerochrome_ir",
+  twoStrip: "two_strip",
+  fadedArchival: "faded_archival",
+  bleachBypass: "bleach_bypass",
+  agfachrome: "agfachrome",
+});
+
+export const FilmGauge = Object.freeze({
+  super8: "super8",
+  mm16: "mm16",
+  super35: "super35",
+  mm65: "mm65",
+});
+
+export const ToneMapper = Object.freeze({
+  aces: "aces",
+  agx: "agx",
+  openDrt: "open_drt",
+  linear: "linear",
+});
+
+export const VideoFormat = Object.freeze({
+  none: "none",
+  vhs: "vhs",
+  hi8: "hi8",
+  miniDv: "mini_dv",
+  betacam: "betacam",
+  tube70s: "tube_70s",
+});
+
+export const EditorialStyle = Object.freeze({
+  none: "none",
+  chiaroscuro: "chiaroscuro",
+  sfumato: "sfumato",
+  codexInk: "codex_ink",
+  banknoteEngraving: "banknote_engraving",
+});
+
+export const AspectMatte = Object.freeze({
+  none: "none",
+  widescreen185: "widescreen_185",
+  scope239: "scope_239",
+  academy137: "academy_137",
+  square11: "square_11",
+});
+
+export const FilterSweep = Object.freeze({
+  none: "none",
+  lowPassOpen: "low_pass_open",
+  lowPassClose: "low_pass_close",
+  highPassOpen: "high_pass_open",
+  highPassClose: "high_pass_close",
+});
+
+export const FadeCurve = Object.freeze({
+  equalPower: "equal_power",
+  sCurve: "s_curve",
+  linear: "linear",
+});
+
+/** Build a normalized CinemaGradeConfig object (accepts camelCase or snake_case keys). */
+export function cinemaGrade(spec = {}) {
+  return normalizeObject(spec);
+}
+
+/** Build a normalized AudioTransitionSpec object (J/L-cut, SVF sweep, reverse reverb, tape stop, auto-SFX). */
+export function audioTransition(spec = {}) {
+  return normalizeObject(spec);
+}
 
 export const PortSide = Object.freeze({
   top: "top",
@@ -442,6 +556,7 @@ export const BitMatrix = Symbol.for("vello-motion.BitMatrix");
 export const LogPlot = Symbol.for("vello-motion.LogPlot");
 export const Diagram = Symbol.for("vello-motion.Diagram");
 export const Connector = Symbol.for("vello-motion.Connector");
+export const Image = Symbol.for("vello-motion.Image");
 
 const NODE_TYPE_NAMES = new Map([
   [FlexBox, "flex_box"],
@@ -457,6 +572,7 @@ const NODE_TYPE_NAMES = new Map([
   [LogPlot, "log_plot"],
   [Diagram, "diagram"],
   [Connector, "connector"],
+  [Image, "image"],
 ]);
 
 function buildSceneIr(props, children, defaults = {}) {
@@ -469,7 +585,7 @@ function buildSceneIr(props, children, defaults = {}) {
       nodes.push(child);
     }
   }
-  return {
+  const scene = {
     version: props.version ?? defaults.version ?? 1,
     canvas: {
       width: props.width ?? defaults.width ?? 1920,
@@ -486,6 +602,16 @@ function buildSceneIr(props, children, defaults = {}) {
     backdrops: [...(props.backdrops ?? []), ...backdrops],
     nodes,
   };
+  if (props.meta !== undefined) {
+    scene.meta = normalizeObject(props.meta);
+  }
+  if (props.cinema !== undefined) {
+    scene.cinema = normalizeObject(props.cinema);
+  }
+  if (props.grade !== undefined) {
+    scene.grade = normalizeObject(props.grade);
+  }
+  return scene;
 }
 
 /**
@@ -526,12 +652,16 @@ export function h(type, rawProps, ...rawChildren) {
               fps,
               fonts: filmFonts,
             });
-        scenes.push({
+        const slideEntry = {
           id: child.id ?? `scene_${idx + 1}`,
           overlap_prev_frames: child.overlapPrevFrames,
           transition: child.transition,
           scene: slideScene,
-        });
+        };
+        if (child.audioTransition !== undefined) {
+          slideEntry.audio_transition = normalizeObject(child.audioTransition);
+        }
+        scenes.push(slideEntry);
       } else if (child.canvas && Array.isArray(child.nodes)) {
         // Direct <Scene> child inside <Film>
         scenes.push({
@@ -561,6 +691,9 @@ export function h(type, rawProps, ...rawChildren) {
     if (audioMap !== undefined) {
       film.audio_map = normalizeObject(audioMap);
     }
+    if (props.grade !== undefined) {
+      film.grade = normalizeObject(props.grade);
+    }
     return film;
   }
 
@@ -572,6 +705,7 @@ export function h(type, rawProps, ...rawChildren) {
       props.overlap ??
       0;
     const transition = props.transition ?? Transition.cut;
+    const audioTransitionProp = props.audioTransition ?? props.audio_transition;
     const explicitScene =
       children.length === 1 && children[0]?.canvas && Array.isArray(children[0]?.nodes)
         ? children[0]
@@ -581,6 +715,7 @@ export function h(type, rawProps, ...rawChildren) {
       id: props.id,
       overlapPrevFrames,
       transition,
+      audioTransition: audioTransitionProp,
       props,
       children,
       explicitScene,

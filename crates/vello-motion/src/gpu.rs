@@ -1,3 +1,9 @@
+use crate::assets::AssetLibrary;
+use crate::cinema_gpu::{CinemaGpuPipeline, CinemaRenderTarget};
+use crate::cinema3d::{CinemaConfig, PostFxConfig};
+use crate::grade::CinemaGradeConfig;
+use crate::ir::AnimValue;
+use crate::timeline::TransitionKind;
 use anyhow::{Context, Result, anyhow};
 use std::num::NonZeroUsize;
 use std::sync::mpsc;
@@ -26,6 +32,21 @@ pub struct HeadlessGpu {
     views: [TextureView; 2],
     staging: [Buffer; 2],
     pending_rx: [Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>; 2],
+    cinema: Option<CinemaGpuPipeline>,
+}
+
+/// One rendered scene slice ready to composite through the Cinema 3D PBR + Vizvim Film/Grade pipeline.
+pub struct CinemaSliceSubmission<'a> {
+    pub vello_scene: &'a Scene,
+    pub base_color: Color,
+    pub cinema: Option<&'a CinemaConfig>,
+    pub grade: Option<&'a CinemaGradeConfig>,
+    pub local_frame: u32,
+    pub fps: f64,
+    pub slice_alpha: f32,
+    pub clip_x_norm: Option<[f32; 2]>,
+    pub transition: TransitionKind,
+    pub transition_progress: f32,
 }
 
 impl HeadlessGpu {
@@ -85,6 +106,7 @@ impl HeadlessGpu {
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::STORAGE_BINDING
+                    | TextureUsages::RENDER_ATTACHMENT
                     | TextureUsages::COPY_SRC
                     | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
@@ -117,6 +139,7 @@ impl HeadlessGpu {
             views: [v0, v1],
             staging: [b0, b1],
             pending_rx: [None, None],
+            cinema: None,
         })
     }
 
@@ -162,6 +185,279 @@ impl HeadlessGpu {
         );
 
         self.queue.submit(Some(encoder.finish()));
+
+        let (tx, rx) = mpsc::channel();
+        self.staging[slot]
+            .slice(..)
+            .map_async(MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+        self.pending_rx[slot] = Some(rx);
+        Ok(())
+    }
+
+    /// Encode and submit one or two (transition overlap) Cinema 3D PBR + Optical Post-FX + Vello 2D
+    /// overlay slices into double-buffer `slot` (0 or 1), then kick off async readback.
+    pub fn submit_cinema_slices(
+        &mut self,
+        slot: usize,
+        slices: &[CinemaSliceSubmission<'_>],
+        assets: &mut AssetLibrary,
+    ) -> Result<()> {
+        if self.cinema.is_none() {
+            let pipe = CinemaGpuPipeline::new(&self.device, &self.queue, self.width, self.height)?;
+            self.cinema = Some(pipe);
+        }
+        let cinema_pipe = self.cinema.as_mut().expect("cinema pipeline initialized");
+
+        let neutral_2d_cinema = CinemaConfig {
+            post_fx: PostFxConfig {
+                dof_enabled: false,
+                dof_max_blur: 0.0,
+                motion_blur_shutter: AnimValue::Constant(0.0),
+                bloom_threshold: 10.0,
+                bloom_intensity: AnimValue::Constant(0.0),
+                vignette: AnimValue::Constant(0.0),
+                film_grain: AnimValue::Constant(0.0),
+                exposure: AnimValue::Constant(1.0),
+                contrast: AnimValue::Constant(1.0),
+                saturation: AnimValue::Constant(1.0),
+                warmth: AnimValue::Constant(0.0),
+                chromatic_aberration: AnimValue::Constant(0.0),
+                grade: None,
+            },
+            ..CinemaConfig::default()
+        };
+
+        let visible: Vec<&CinemaSliceSubmission<'_>> = slices
+            .iter()
+            .filter(|s| s.slice_alpha > 1e-4)
+            .collect();
+
+        if visible.is_empty() {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("cinema-clear-empty-encoder"),
+                });
+            {
+                let _rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cinema-clear-black"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.views[slot],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            encoder.copy_texture_to_buffer(
+                TexelCopyTextureInfo {
+                    texture: &self.textures[slot],
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                TexelCopyBufferInfo {
+                    buffer: &self.staging[slot],
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(self.padded_bytes_per_row),
+                        rows_per_image: Some(self.height),
+                    },
+                },
+                Extent3d {
+                    width: self.width,
+                    height: self.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit(Some(encoder.finish()));
+        } else if visible.len() == 2 && visible[1].transition != TransitionKind::Cut {
+            // Dual-frame GPU transition engine: render Scene A -> trans_a, Scene B -> trans_b,
+            // then run the unified 20-mode `transition.wgsl` shader into `self.views[slot]`!
+            for (idx, s) in visible.iter().enumerate() {
+                let has_3d = s.cinema.is_some();
+                let vello_clear = if has_3d {
+                    Color::TRANSPARENT
+                } else {
+                    s.base_color
+                };
+                let params = RenderParams {
+                    base_color: vello_clear,
+                    width: self.width,
+                    height: self.height,
+                    antialiasing_method: self.aa_config,
+                };
+                self.renderer
+                    .render_to_texture(
+                        &self.device,
+                        &self.queue,
+                        s.vello_scene,
+                        cinema_pipe.vello_overlay_view(),
+                        &params,
+                    )
+                    .map_err(|e| anyhow!("Vello overlay render_to_texture failed: {e:?}"))?;
+
+                let mut encoder = self
+                    .device
+                    .create_command_encoder(&CommandEncoderDescriptor {
+                        label: Some("cinema-transition-slice-encoder"),
+                    });
+                let active_cfg = s.cinema.unwrap_or(&neutral_2d_cinema);
+                let target = if idx == 0 {
+                    CinemaRenderTarget::TransitionA
+                } else {
+                    CinemaRenderTarget::TransitionB
+                };
+                cinema_pipe.render_cinema_pass(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    active_cfg,
+                    has_3d,
+                    s.grade,
+                    assets,
+                    s.local_frame,
+                    s.fps,
+                    s.base_color,
+                    target,
+                    true,
+                    1.0,
+                    None,
+                )?;
+                self.queue.submit(Some(encoder.finish()));
+            }
+
+            let mut encoder = self
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("cinema-transition-compose-encoder"),
+                });
+            let incoming = visible[1];
+            let t_sec = (incoming.local_frame as f32) / (incoming.fps.max(1.0) as f32);
+            cinema_pipe.render_transition_pass(
+                &self.device,
+                &mut encoder,
+                incoming.transition,
+                incoming.transition_progress,
+                t_sec,
+                incoming.local_frame.wrapping_mul(31),
+                &self.views[slot],
+            );
+            encoder.copy_texture_to_buffer(
+                TexelCopyTextureInfo {
+                    texture: &self.textures[slot],
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                TexelCopyBufferInfo {
+                    buffer: &self.staging[slot],
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(self.padded_bytes_per_row),
+                        rows_per_image: Some(self.height),
+                    },
+                },
+                Extent3d {
+                    width: self.width,
+                    height: self.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.queue.submit(Some(encoder.finish()));
+        } else {
+            for (idx, s) in visible.iter().enumerate() {
+                let has_3d = s.cinema.is_some();
+                let vello_clear = if has_3d {
+                    Color::TRANSPARENT
+                } else {
+                    s.base_color
+                };
+                let params = RenderParams {
+                    base_color: vello_clear,
+                    width: self.width,
+                    height: self.height,
+                    antialiasing_method: self.aa_config,
+                };
+                self.renderer
+                    .render_to_texture(
+                        &self.device,
+                        &self.queue,
+                        s.vello_scene,
+                        cinema_pipe.vello_overlay_view(),
+                        &params,
+                    )
+                    .map_err(|e| anyhow!("Vello overlay render_to_texture failed: {e:?}"))?;
+
+                let mut encoder = self
+                    .device
+                    .create_command_encoder(&CommandEncoderDescriptor {
+                        label: Some("cinema-slice-encoder"),
+                    });
+
+                let effective_alpha = if idx == 0
+                    && visible.len() == 2
+                    && (visible[0].slice_alpha + visible[1].slice_alpha) >= 0.99
+                    && visible[0].clip_x_norm.is_none()
+                {
+                    1.0
+                } else {
+                    s.slice_alpha
+                };
+
+                let active_cfg = s.cinema.unwrap_or(&neutral_2d_cinema);
+                cinema_pipe.render_cinema_pass(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    active_cfg,
+                    has_3d,
+                    s.grade,
+                    assets,
+                    s.local_frame,
+                    s.fps,
+                    s.base_color,
+                    CinemaRenderTarget::External(&self.views[slot]),
+                    idx == 0,
+                    effective_alpha,
+                    s.clip_x_norm,
+                )?;
+
+                if idx + 1 == visible.len() {
+                    encoder.copy_texture_to_buffer(
+                        TexelCopyTextureInfo {
+                            texture: &self.textures[slot],
+                            mip_level: 0,
+                            origin: Origin3d::ZERO,
+                            aspect: TextureAspect::All,
+                        },
+                        TexelCopyBufferInfo {
+                            buffer: &self.staging[slot],
+                            layout: TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(self.padded_bytes_per_row),
+                                rows_per_image: Some(self.height),
+                            },
+                        },
+                        Extent3d {
+                            width: self.width,
+                            height: self.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                self.queue.submit(Some(encoder.finish()));
+            }
+        }
 
         let (tx, rx) = mpsc::channel();
         self.staging[slot]

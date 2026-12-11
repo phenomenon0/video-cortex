@@ -1,0 +1,36 @@
+{
+  "name": "video-cortex-director",
+  "version": "1.1.0",
+  "description": "Multi-skill AI documentary & technical film director plugin powered by Video Cortex — headless Rust/Vulkan 2.5D/3D PBR & optical Post-FX engine, visual storyboard preview & direction studio, real archive sourcing, pure-CUDA Fish S2 Pro multi-voice cloning, and physics-synthesized modal Foley.",
+  "author": {
+    "name": "phenomenon0",
+    "url": "https://github.com/phenomenon0/video-cortex"
+  },
+  "repository": "https://github.com/phenomenon0/video-cortex",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "video",
+    "documentary",
+    "cinema",
+    "rust",
+    "vulkan",
+    "vello",
+    "storyboard",
+    "voice-cloning",
+    "foley",
+    "motion-graphics"
+  ],
+  "skills": [
+    "skills/director",
+    "skills/archive-researcher",
+    "skills/script-and-voice",
+    "skills/scene-choreographer",
+    "skills/visual-qa"
+  ],
+  "mcpServers": {
+    "video-cortex": {
+      "command": "video-cortex",
+      "args": ["mcp"]
+    }
+  }
+}

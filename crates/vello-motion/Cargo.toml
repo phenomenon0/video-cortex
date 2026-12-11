@@ -20,9 +20,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0"
+base64 = "0.22"
+bytemuck = { version = "1.25", features = ["derive"] }
 clap = { version = "4.5", features = ["derive"] }
 # Zero-dep canonical container & trust-gating core from public OmenWorks/cowrie.
 cowrie-core = { git = "https://github.com/OmenWorks/cowrie.git", package = "cowrie-core", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 png = "0.18"
 pollster = "0.4"
 serde = { version = "1.0", features = ["derive"] }

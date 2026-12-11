@@ -30,8 +30,13 @@ else
 fi
 
 echo ""
+if [ -x "${CARGO_TARGET_DIR}/release/video-cortex" ]; then
+  mkdir -p "${HOME}/.local/bin"
+  ln -sf "${CARGO_TARGET_DIR}/release/video-cortex" "${HOME}/.local/bin/video-cortex"
+  ln -sf "${CARGO_TARGET_DIR}/release/vello-motion" "${HOME}/.local/bin/vello-motion"
+fi
 echo "Video Cortex binaries ready:"
-echo "  Renderer: ${CARGO_TARGET_DIR}/release/video-cortex (alias: vello-motion)"
+echo "  Renderer: ${CARGO_TARGET_DIR}/release/video-cortex (symlinked at ~/.local/bin/video-cortex)"
 if [ -x "${FISH_S2_BUILD_DIR}/fish-s2-cli" ]; then
   echo "  Voice:    ${FISH_S2_BUILD_DIR}/{fish-s2-cli,fish_s2_ar,fish_s2_dac}"
 fi

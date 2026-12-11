@@ -2,11 +2,21 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use vello::AaConfig;
+use vello_motion::catalog::{
+    build_engine_catalog, format_catalog_human, pick_film_scene_for_preview,
+    render_look_specimen_from_image, render_look_specimen_sheet,
+};
 use vello_motion::cowrie_bundle::BundleTrust;
 use vello_motion::fonts::FontLibrary;
 use vello_motion::gpu::HeadlessGpu;
-use vello_motion::layout::compute_scene_layout;
+use vello_motion::grade::validate_grade_and_lut;
+use vello_motion::mcp::run_mcp_stdio;
+use vello_motion::layout::compute_scene_layout_with_assets;
 use vello_motion::output::VideoEncoder;
+use vello_motion::storyboard::{
+    StoryboardConfig, apply_direction_to_film, generate_storyboard, load_direction_overrides,
+    wrap_scene_as_film,
+};
 use vello_motion::timeline::CompiledFilmTimeline;
 use vello_motion::{
     LoadedInput, RenderConfig, compile_ir_file_to_cowrie, load_input_ir, render_input,
@@ -93,6 +103,110 @@ enum Commands {
         #[arg(long)]
         ir: PathBuf,
     },
+
+    /// Generate a fast GPU-rendered Visual Storyboard (PNG keyframes, contact sheet & interactive Direction UI),
+    /// optionally applying exported `direction.json` overrides before final render.
+    Storyboard {
+        /// Path to declarative `.json` or canonical `.cowrie` Scene/Film IR.
+        #[arg(long)]
+        ir: PathBuf,
+
+        /// Output directory for `index.html`, `storyboard.json`, `storyboard_sheet.png`, and `frames/`.
+        #[arg(long)]
+        out_dir: PathBuf,
+
+        /// Optional film title shown in the Storyboard UI.
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Preview image width in pixels (height scales proportionally; default 480).
+        #[arg(long, default_value_t = 480)]
+        preview_width: u32,
+
+        /// Representative keyframes rendered per scene (1..=3: Entry, Hero, Exit).
+        #[arg(long, default_value_t = 3)]
+        frames_per_scene: usize,
+
+        /// Optional explicit path for the stitched contact sheet PNG.
+        #[arg(long)]
+        sheet: Option<PathBuf>,
+
+        /// Optional explicit path for the self-contained interactive Storyboard HTML studio.
+        #[arg(long)]
+        html: Option<PathBuf>,
+
+        /// Optional `direction.json` exported from the Storyboard UI to apply before previewing.
+        #[arg(long)]
+        apply_direction: Option<PathBuf>,
+
+        /// When `--apply-direction` is set, write the directed `FilmIr` JSON to this path.
+        #[arg(long)]
+        out_ir: Option<PathBuf>,
+
+        /// Drop scenes marked `status: "cut"` when applying direction overrides.
+        #[arg(long)]
+        drop_cut: bool,
+
+        /// Vello GPU anti-aliasing mode.
+        #[arg(long, value_enum, default_value_t = AaArg::Area)]
+        aa: AaArg,
+    },
+
+    /// List every look preset, Vizvim film stock, GPU transition, audio DSP cue & Foley SFX
+    /// (use `--json` for machine-readable agent discovery).
+    Catalog {
+        /// Emit full machine-readable JSON for AI agent introspection.
+        #[arg(long)]
+        json: bool,
+
+        /// Filter to a category: `all`, `looks`, `transitions`, `audio`, `stocks`, `gauges`,
+        /// `tone_mappers`, `video_formats`, `editorial`, `mattes`, `sfx`.
+        #[arg(long)]
+        category: Option<String>,
+
+        /// Search substring across IDs, descriptions, use cases, and mood tags.
+        #[arg(long)]
+        search: Option<String>,
+    },
+
+    /// Render a visual GPU Look Specimen Contact Sheet PNG comparing multiple Look Presets
+    /// on EITHER a Scene/Film IR (`--ir`) OR a raw Moodboard reference photo (`--image`).
+    PreviewLooks {
+        /// Path to declarative `.json` or canonical `.cowrie` Scene/Film IR.
+        #[arg(long)]
+        ir: Option<PathBuf>,
+
+        /// Path to a raw PNG/JPEG/WebP reference photo (for Pre-Production Moodboards — no FilmIr required!).
+        #[arg(long)]
+        image: Option<PathBuf>,
+
+        /// Output PNG contact sheet path (e.g. `/var/tmp/looks_sheet.png`).
+        #[arg(long)]
+        out: PathBuf,
+
+        /// Scene index (0-based) when `--ir` is a multi-scene FilmIr.
+        #[arg(long, default_value_t = 0)]
+        scene_index: usize,
+
+        /// Local frame index inside the selected scene (default: hero midpoint).
+        #[arg(long)]
+        frame: Option<u32>,
+
+        /// Optional comma-separated list of look preset IDs (default: `original` + all 16 looks).
+        #[arg(long, value_delimiter = ',')]
+        looks: Option<Vec<String>>,
+
+        /// Width of each look tile in pixels (default 320).
+        #[arg(long, default_value_t = 320)]
+        tile_width: u32,
+
+        /// Vello GPU anti-aliasing mode.
+        #[arg(long, value_enum, default_value_t = AaArg::Area)]
+        aa: AaArg,
+    },
+
+    /// Run the native zero-dependency stdio JSON-RPC 2.0 MCP server for AI agent tool discovery.
+    Mcp,
 
     /// Probe headless Vulkan GPU adapter without opening any window.
     Info,
@@ -241,6 +355,7 @@ fn main() -> Result<()> {
         }
         Commands::Validate { ir } => {
             let loaded = load_input_ir(&ir)?;
+            let mut asset_lib = loaded.build_asset_library();
             match loaded {
                 LoadedInput::Scene {
                     ir: scene_ir,
@@ -249,8 +364,21 @@ fn main() -> Result<()> {
                     assets,
                     ..
                 } => {
+                    if let Some(ref g) = scene_ir.grade {
+                        let _ = validate_grade_and_lut(g, &asset_lib)?;
+                    }
+                    if let Some(ref c) = scene_ir.cinema
+                        && let Some(ref g) = c.post_fx.grade
+                    {
+                        let _ = validate_grade_and_lut(g, &asset_lib)?;
+                    }
                     let mut fonts = FontLibrary::new(scene_ir.fonts.clone());
-                    let boxes = compute_scene_layout(&scene_ir, &mut fonts, 0.0)?;
+                    let boxes = compute_scene_layout_with_assets(
+                        &scene_ir,
+                        &mut fonts,
+                        Some(&mut asset_lib),
+                        0.0,
+                    )?;
                     println!("vello-motion validate OK (scene)");
                     println!(
                         "  canvas: {}x{} @ {} fps, {} frames ({:.2}s)",
@@ -281,10 +409,27 @@ fn main() -> Result<()> {
                     ..
                 } => {
                     let compiled = CompiledFilmTimeline::compile(&film_ir)?;
+                    if let Some(ref g) = film_ir.grade {
+                        let _ = validate_grade_and_lut(g, &asset_lib)?;
+                    }
                     let mut total_nodes = 0usize;
                     for entry in &film_ir.scenes {
+                        if let Some(ref g) = entry.scene.grade {
+                            let _ = validate_grade_and_lut(g, &asset_lib)?;
+                        }
+                        if let Some(ref c) = entry.scene.cinema
+                            && let Some(ref g) = c.post_fx.grade
+                        {
+                            let _ = validate_grade_and_lut(g, &asset_lib)?;
+                        }
                         let mut fonts = FontLibrary::new(entry.scene.fonts.clone());
-                        total_nodes += compute_scene_layout(&entry.scene, &mut fonts, 0.0)?.len();
+                        total_nodes += compute_scene_layout_with_assets(
+                            &entry.scene,
+                            &mut fonts,
+                            Some(&mut asset_lib),
+                            0.0,
+                        )?
+                        .len();
                     }
                     println!("vello-motion validate OK (film)");
                     println!(
@@ -311,6 +456,137 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        }
+        Commands::Storyboard {
+            ir,
+            out_dir,
+            title,
+            preview_width,
+            frames_per_scene,
+            sheet,
+            html,
+            apply_direction,
+            out_ir,
+            drop_cut,
+            aa,
+        } => {
+            let loaded = load_input_ir(&ir)?;
+            let mut assets = loaded.build_asset_library();
+            let mut film = match &loaded {
+                LoadedInput::Film { ir: f, .. } => f.clone(),
+                LoadedInput::Scene { ir: s, .. } => wrap_scene_as_film(s),
+            };
+
+            if let Some(dir_path) = &apply_direction {
+                let overrides = load_direction_overrides(dir_path)?;
+                film = apply_direction_to_film(&film, &overrides, drop_cut);
+                if let Some(out_ir_path) = &out_ir {
+                    if let Some(parent) = out_ir_path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(out_ir_path, serde_json::to_string_pretty(&film)?)?;
+                    println!("vello-motion direction applied -> {}", out_ir_path.display());
+                }
+            }
+
+            let resolved_title = title.unwrap_or_else(|| {
+                ir.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Video Cortex Film")
+                    .replace('_', " ")
+            });
+            let aa_config = match aa {
+                AaArg::Area => AaConfig::Area,
+                AaArg::Msaa8 => AaConfig::Msaa8,
+                AaArg::Msaa16 => AaConfig::Msaa16,
+            };
+            let cfg = StoryboardConfig {
+                title: resolved_title,
+                out_dir,
+                preview_width,
+                frames_per_scene,
+                sheet_path: sheet,
+                html_path: html,
+                aa_config,
+            };
+            let report = generate_storyboard(&film, &mut assets, &cfg)?;
+            println!("video-cortex storyboard complete");
+            println!(
+                "  scenes: {} | keyframes: {} | gpu_preview: {} ms",
+                report.scenes_count, report.keyframes_rendered, report.elapsed_ms
+            );
+            println!("  html:   {}", report.html_path.display());
+            println!("  sheet:  {}", report.sheet_path.display());
+            println!("  json:   {}", report.manifest_path.display());
+        }
+        Commands::Catalog {
+            json,
+            category,
+            search,
+        } => {
+            let cat = build_engine_catalog();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&cat)?);
+            } else {
+                print!(
+                    "{}",
+                    format_catalog_human(&cat, category.as_deref(), search.as_deref())
+                );
+            }
+        }
+        Commands::PreviewLooks {
+            ir,
+            image,
+            out,
+            scene_index,
+            frame,
+            looks,
+            tile_width,
+            aa,
+        } => {
+            let aa_config = match aa {
+                AaArg::Area => AaConfig::Area,
+                AaArg::Msaa8 => AaConfig::Msaa8,
+                AaArg::Msaa16 => AaConfig::Msaa16,
+            };
+            let (count, sw, sh, label) = if let Some(img_path) = &image {
+                let (c, w, h) = render_look_specimen_from_image(
+                    img_path,
+                    looks.as_deref(),
+                    tile_width,
+                    &out,
+                    aa_config,
+                )?;
+                (c, w, h, format!("image={}", img_path.display()))
+            } else if let Some(ir_path) = &ir {
+                let loaded = load_input_ir(ir_path)?;
+                let mut assets = loaded.build_asset_library();
+                let scene = match &loaded {
+                    LoadedInput::Scene { ir: s, .. } => s,
+                    LoadedInput::Film { ir: f, .. } => pick_film_scene_for_preview(f, scene_index)?,
+                };
+                let hero_f = frame.unwrap_or_else(|| scene.canvas.duration_frames / 2);
+                let (c, w, h) = render_look_specimen_sheet(
+                    scene,
+                    &mut assets,
+                    hero_f,
+                    looks.as_deref(),
+                    tile_width,
+                    &out,
+                    aa_config,
+                )?;
+                (c, w, h, format!("frame={hero_f}"))
+            } else {
+                bail!("Specify either `--ir <scene.json>` or `--image <photo.png>` for preview-looks");
+            };
+            println!("video-cortex preview-looks complete");
+            println!("  looks:  {count} tiles | {label} | sheet: {sw}x{sh}");
+            println!("  output: {}", out.display());
+        }
+        Commands::Mcp => {
+            run_mcp_stdio()?;
         }
         Commands::Info => {
             let gpu = HeadlessGpu::new(256, 256, AaConfig::Area)?;

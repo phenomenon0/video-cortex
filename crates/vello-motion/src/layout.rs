@@ -1,4 +1,5 @@
 use crate::anim::eval_anim;
+use crate::assets::AssetLibrary;
 use crate::fonts::FontLibrary;
 use crate::ir::{
     AlignKind, AnimatedCounter, Dim, Edges, FlexDir, FlexWrapKind, JustifyKind, LayoutStyle, Node,
@@ -104,6 +105,16 @@ pub fn compute_scene_layout(
     fonts: &mut FontLibrary,
     frame: f64,
 ) -> Result<Vec<LayoutBox>> {
+    compute_scene_layout_with_assets(scene, fonts, None, frame)
+}
+
+/// Resolve Taffy Flexbox layout with optional `AssetLibrary` for intrinsic raster `Image` sizing.
+pub fn compute_scene_layout_with_assets(
+    scene: &SceneIr,
+    fonts: &mut FontLibrary,
+    mut assets: Option<&mut AssetLibrary>,
+    frame: f64,
+) -> Result<Vec<LayoutBox>> {
     let fps = scene.canvas.fps.max(1) as f64;
     let mut tree: TaffyTree<MeasureCtx<'_>> = TaffyTree::new();
     let mut preorder_ids: Vec<NodeId> = Vec::new();
@@ -126,7 +137,8 @@ pub fn compute_scene_layout(
                 | NodeKind::Path { .. }
                 | NodeKind::RichText(_)
                 | NodeKind::StampSlam(_)
-                | NodeKind::Diagram(_) => MeasureCtx::Leaf(node),
+                | NodeKind::Diagram(_)
+                | NodeKind::Image { .. } => MeasureCtx::Leaf(node),
                 _ => MeasureCtx::None,
             };
             tree.new_leaf_with_context(style, ctx)?
@@ -300,6 +312,30 @@ pub fn compute_scene_layout(
                             width: known_dimensions.width.unwrap_or(spec.width.max(1.0) as f32),
                             height: known_dimensions.height.unwrap_or(spec.height.max(1.0) as f32),
                         },
+                        NodeKind::Image { src, polaroid, .. } => {
+                            let (nat_w, nat_h) = assets
+                                .as_deref_mut()
+                                .and_then(|lib| lib.image_dimensions(src))
+                                .map(|(w, h)| (w as f32, h as f32))
+                                .unwrap_or((320.0, 240.0));
+                            let aspect = (nat_w / nat_h.max(1.0)).max(0.05);
+                            let (mut w, mut h) = match (known_dimensions.width, known_dimensions.height) {
+                                (Some(kw), Some(kh)) => (kw, kh),
+                                (Some(kw), None) => (kw, kw / aspect),
+                                (None, Some(kh)) => (kh * aspect, kh),
+                                (None, None) => (nat_w, nat_h),
+                            };
+                            if *polaroid && known_dimensions.height.is_none() {
+                                h += w * 0.14;
+                            }
+                            if w <= 0.0 {
+                                w = 1.0;
+                            }
+                            if h <= 0.0 {
+                                h = 1.0;
+                            }
+                            Size { width: w, height: h }
+                        }
                         _ => Size::ZERO,
                     }
                 },

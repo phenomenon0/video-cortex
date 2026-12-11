@@ -1,8 +1,9 @@
 //! Whisper-compatible word-cue timelines, `fframes`-style multi-scene `FilmIr`
 //! composition with transition overlaps, and static GPU backdrop fragment caching.
 
-use crate::audio::AudioMapSpec;
+use crate::audio::{AudioMapSpec, AudioTransitionSpec};
 use crate::backdrop::draw_backdrops;
+use crate::grade::CinemaGradeConfig;
 use crate::ir::{AnimValue, AnimatedClipRect, Backdrop, ColorTrack, GradientStop, SceneIr};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -297,6 +298,111 @@ pub enum TransitionKind {
     Crossfade,
     FadeToBlack,
     WipeLeft,
+    WhipPanLeft,
+    WhipPanRight,
+    WhipPanUp,
+    WhipPanDown,
+    LumaFade,
+    LumaFadeBright,
+    OpticalCrossZoom,
+    DipToWhite,
+    SlidePushLeft,
+    SlidePushRight,
+    FilmBurn,
+    AnamorphicStreakWipe,
+    ApertureIris,
+    FilmSpliceJump,
+    TapeDrop,
+    GlitchSplit,
+    DirectionalWarp,
+}
+
+impl TransitionKind {
+    pub fn gpu_id(self) -> u32 {
+        match self {
+            Self::Cut => 0,
+            Self::Crossfade => 1,
+            Self::FadeToBlack => 2,
+            Self::WipeLeft => 3,
+            Self::WhipPanLeft => 4,
+            Self::WhipPanRight => 5,
+            Self::WhipPanUp => 6,
+            Self::WhipPanDown => 7,
+            Self::LumaFade => 8,
+            Self::LumaFadeBright => 9,
+            Self::OpticalCrossZoom => 10,
+            Self::DipToWhite => 11,
+            Self::SlidePushLeft => 12,
+            Self::SlidePushRight => 13,
+            Self::FilmBurn => 14,
+            Self::AnamorphicStreakWipe => 15,
+            Self::ApertureIris => 16,
+            Self::FilmSpliceJump => 17,
+            Self::TapeDrop => 18,
+            Self::GlitchSplit => 19,
+            Self::DirectionalWarp => 20,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cut => "cut",
+            Self::Crossfade => "crossfade",
+            Self::FadeToBlack => "fade_to_black",
+            Self::WipeLeft => "wipe_left",
+            Self::WhipPanLeft => "whip_pan_left",
+            Self::WhipPanRight => "whip_pan_right",
+            Self::WhipPanUp => "whip_pan_up",
+            Self::WhipPanDown => "whip_pan_down",
+            Self::LumaFade => "luma_fade",
+            Self::LumaFadeBright => "luma_fade_bright",
+            Self::OpticalCrossZoom => "optical_cross_zoom",
+            Self::DipToWhite => "dip_to_white",
+            Self::SlidePushLeft => "slide_push_left",
+            Self::SlidePushRight => "slide_push_right",
+            Self::FilmBurn => "film_burn",
+            Self::AnamorphicStreakWipe => "anamorphic_streak_wipe",
+            Self::ApertureIris => "aperture_iris",
+            Self::FilmSpliceJump => "film_splice_jump",
+            Self::TapeDrop => "tape_drop",
+            Self::GlitchSplit => "glitch_split",
+            Self::DirectionalWarp => "directional_warp",
+        }
+    }
+
+    /// Returns true if this transition requires the dual-frame GPU shader (`transition.wgsl`).
+    pub fn requires_gpu_shader(self) -> bool {
+        !matches!(
+            self,
+            Self::Cut | Self::Crossfade | Self::FadeToBlack | Self::WipeLeft
+        )
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Cut,
+            Self::Crossfade,
+            Self::FadeToBlack,
+            Self::WipeLeft,
+            Self::WhipPanLeft,
+            Self::WhipPanRight,
+            Self::WhipPanUp,
+            Self::WhipPanDown,
+            Self::LumaFade,
+            Self::LumaFadeBright,
+            Self::OpticalCrossZoom,
+            Self::DipToWhite,
+            Self::SlidePushLeft,
+            Self::SlidePushRight,
+            Self::FilmBurn,
+            Self::AnamorphicStreakWipe,
+            Self::ApertureIris,
+            Self::FilmSpliceJump,
+            Self::TapeDrop,
+            Self::GlitchSplit,
+            Self::DirectionalWarp,
+        ]
+    }
 }
 
 /// Single scene entry in a multi-scene [`FilmIr`] timeline.
@@ -309,6 +415,9 @@ pub struct FilmSceneEntry {
     pub overlap_prev_frames: u32,
     #[serde(default)]
     pub transition: TransitionKind,
+    /// Optional cinema audio transition DSP (J/L-cut, filter sweep, reverse reverb, tape stop, auto-SFX).
+    #[serde(default)]
+    pub audio_transition: Option<AudioTransitionSpec>,
 }
 
 /// Top-level multi-scene film composition IR with optional master audio or declarative mix map.
@@ -323,6 +432,10 @@ pub struct FilmIr {
     pub audio_path: Option<String>,
     #[serde(default)]
     pub audio_map: Option<AudioMapSpec>,
+    /// Optional global Cinema Grade / Vizvim Film Stock / AgX / `.cube` LUT inherited by all scenes
+    /// (individual scenes can override via `scene.grade`).
+    #[serde(default)]
+    pub grade: Option<CinemaGradeConfig>,
     pub scenes: Vec<FilmSceneEntry>,
 }
 
@@ -517,6 +630,9 @@ impl CompiledFilmTimeline {
                         let split = (1.0 - p).clamp(0.0, 1.0);
                         (1.0, 1.0, Some([0.0, split]), Some([split, 1.0]))
                     }
+                    // All GPU-shader cinema transitions render both outgoing & incoming at full alpha
+                    // and delegate blending/warping/burns to `transition.wgsl`.
+                    _ => (1.0, 1.0, None, None),
                 };
 
                 vec![
@@ -797,6 +913,9 @@ mod tests {
                 bg_color: ColorTrack::Static("#0B101B".to_string()),
             },
             fonts: HashMap::new(),
+            meta: None,
+            cinema: None,
+            grade: None,
             backdrops,
             nodes: Vec::new(),
         }
@@ -891,30 +1010,35 @@ mod tests {
             fps: 30,
             audio_path: Some("final_mix.wav".to_string()),
             audio_map: Some(AudioMapSpec::default()),
+            grade: None,
             scenes: vec![
                 FilmSceneEntry {
                     id: "s01".to_string(),
                     scene: sample_scene_ir(40, vec![]),
                     overlap_prev_frames: 0,
                     transition: TransitionKind::Cut,
+                    audio_transition: None,
                 },
                 FilmSceneEntry {
                     id: "s02".to_string(),
                     scene: sample_scene_ir(40, vec![]),
                     overlap_prev_frames: 10,
                     transition: TransitionKind::Crossfade,
+                    audio_transition: None,
                 },
                 FilmSceneEntry {
                     id: "s03".to_string(),
                     scene: sample_scene_ir(40, vec![]),
                     overlap_prev_frames: 10,
                     transition: TransitionKind::FadeToBlack,
+                    audio_transition: None,
                 },
                 FilmSceneEntry {
                     id: "s04".to_string(),
                     scene: sample_scene_ir(40, vec![]),
                     overlap_prev_frames: 10,
                     transition: TransitionKind::WipeLeft,
+                    audio_transition: None,
                 },
             ],
         };

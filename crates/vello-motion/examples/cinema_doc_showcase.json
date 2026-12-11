@@ -1,0 +1,1980 @@
+{
+  "version": 1,
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "scenes": [
+    {
+      "id": "s01_archival_desk",
+      "overlap_prev_frames": 0,
+      "transition": "cut",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1080,
+          "height": 1920,
+          "fps": 30,
+          "duration_frames": 96,
+          "bg_color": "#120E0B"
+        },
+        "fonts": {},
+        "backdrops": [],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "style": {
+              "width": 1080,
+              "height": 1920,
+              "padding": [
+                160,
+                72,
+                220,
+                72
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "flex_box",
+                "style": {
+                  "align_items": "center",
+                  "gap": 14
+                },
+                "children": [
+                  {
+                    "type": "text",
+                    "opacity": {
+                      "input": [
+                        6,
+                        22
+                      ],
+                      "output": [
+                        0,
+                        0.95
+                      ],
+                      "easing": "linear",
+                      "clamp": true
+                    },
+                    "text": "1963 · MODENA, ITALY",
+                    "font_family": "mono",
+                    "font_weight": "bold",
+                    "font_size": 26,
+                    "letter_spacing": 4,
+                    "color": "#F5C06B"
+                  },
+                  {
+                    "type": "text",
+                    "transform": {
+                      "translate_y": {
+                        "spring": {
+                          "from": 26,
+                          "to": 0,
+                          "start_frame": 8,
+                          "stiffness": 160,
+                          "damping": 20,
+                          "mass": 1,
+                          "initial_velocity": 0
+                        }
+                      }
+                    },
+                    "opacity": {
+                      "input": [
+                        8,
+                        24
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "linear",
+                      "clamp": true
+                    },
+                    "text": "THE CLUTCH THAT BUILT A RIVAL",
+                    "font_family": "sans",
+                    "font_weight": "extrabold",
+                    "font_size": 58,
+                    "color": "#FFF8EE",
+                    "align": "center"
+                  }
+                ]
+              },
+              {
+                "type": "flex_box",
+                "style": {
+                  "align_items": "center",
+                  "gap": 14
+                },
+                "opacity": {
+                  "input": [
+                    34,
+                    52
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "children": [
+                  {
+                    "type": "highlighter_span",
+                    "text": "BOUGHT A FERRARI",
+                    "font_family": "sans",
+                    "font_weight": "extrabold",
+                    "font_size": 52,
+                    "text_color": "#16110D",
+                    "highlight_color": "#F5B841",
+                    "progress": {
+                      "input": [
+                        38,
+                        60
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "ease_out_cubic",
+                      "clamp": true
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "AND FOUND A 10-LIRE TRACTOR PART INSIDE",
+                    "font_family": "mono",
+                    "font_weight": "semibold",
+                    "font_size": 24,
+                    "letter_spacing": 2,
+                    "color": "#EADFD0",
+                    "align": "center"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "title": "The Tractor Maker's Ferrari",
+          "beat": "Hook",
+          "speaker": "Narrator",
+          "narration": "In 1963, a tractor maker bought a Ferrari — and its slipping clutch would ignite a legend.",
+          "camera_notes": "Tilt down from warm tungsten studio portrait to archival Polaroid desk; rack focus 4.6m -> 2.7m.",
+          "status": "draft",
+          "preview_frames": [
+            12,
+            48,
+            84
+          ],
+          "sources": [
+            {
+              "title": "Archival Studio Window & Drafting Desk",
+              "asset": "procedural://window_grid",
+              "license": "Procedural Video Cortex Plate",
+              "creator": "Video Cortex"
+            }
+          ]
+        },
+        "cinema": {
+          "ambient_color": "#FFE3BD",
+          "ambient_strength": 0.28,
+          "fog_color": "#120D09",
+          "fog_density": 0.045,
+          "camera": {
+            "position": [
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  -0.18,
+                  0.14
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              },
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  0.65,
+                  -0.35
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              },
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  4.9,
+                  3.85
+                ],
+                "easing": "ease_out_cubic",
+                "clamp": true
+              }
+            ],
+            "target": [
+              0,
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  0.22,
+                  -0.58
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              },
+              0
+            ],
+            "fov_deg": 38,
+            "focus_distance": {
+              "input": [
+                0,
+                35,
+                78
+              ],
+              "output": [
+                4.8,
+                4.5,
+                2.75
+              ],
+              "easing": "ease_in_out_cubic",
+              "clamp": true
+            },
+            "aperture": 0.62,
+            "shake_amp": 0.012,
+            "shake_freq": 1.8
+          },
+          "lights": [
+            {
+              "position": [
+                -2.6,
+                3.4,
+                4.2
+              ],
+              "color": "#FFD59A",
+              "intensity": 4.2
+            },
+            {
+              "position": [
+                3.2,
+                1.8,
+                2.6
+              ],
+              "color": "#E85D3F",
+              "intensity": 2.2
+            },
+            {
+              "position": [
+                0,
+                -1.8,
+                3
+              ],
+              "color": "#FFE8C2",
+              "intensity": 1.4
+            }
+          ],
+          "post_fx": {
+            "dof_enabled": true,
+            "dof_max_blur": 14,
+            "motion_blur_shutter": 0.35,
+            "bloom_threshold": 0.88,
+            "bloom_intensity": 0.36,
+            "vignette": 0.42,
+            "film_grain": 0.04,
+            "exposure": 1.08,
+            "contrast": 1.07,
+            "saturation": 0.96,
+            "warmth": 0.22,
+            "chromatic_aberration": 0.12
+          },
+          "objects": [
+            {
+              "id": "studio_window",
+              "type": "plane3d",
+              "width": 5.6,
+              "height": 6.2,
+              "transform": {
+                "position": [
+                  -0.8,
+                  1.1,
+                  -2.6
+                ],
+                "rotation_deg": [
+                  0,
+                  8,
+                  0
+                ]
+              },
+              "material": {
+                "texture": "procedural://window_grid",
+                "color": "#FFE5BA",
+                "emissive": "#FFAA55",
+                "emissive_strength": 0.42,
+                "unlit": true
+              }
+            },
+            {
+              "id": "wood_table",
+              "type": "box3d",
+              "width": 5.8,
+              "height": 0.18,
+              "depth": 4.2,
+              "transform": {
+                "position": [
+                  0,
+                  -1.45,
+                  0.2
+                ],
+                "rotation_deg": [
+                  12,
+                  0,
+                  0
+                ]
+              },
+              "material": {
+                "texture": "procedural://wood_desk",
+                "color": "#CFA67A",
+                "metallic": 0.05,
+                "roughness": 0.72
+              }
+            },
+            {
+              "id": "blueprint_sheet",
+              "type": "plane3d",
+              "width": 2.8,
+              "height": 2.1,
+              "transform": {
+                "position": [
+                  0,
+                  -1.25,
+                  0.25
+                ],
+                "rotation_deg": [
+                  -78,
+                  0,
+                  -6
+                ]
+              },
+              "material": {
+                "texture": "procedural://blueprint_grid",
+                "color": "#F3E8D0",
+                "roughness": 0.85
+              }
+            },
+            {
+              "id": "polaroid_left",
+              "type": "plane3d",
+              "width": 1.05,
+              "height": 0.88,
+              "polaroid_border": true,
+              "transform": {
+                "position": [
+                  -0.52,
+                  -0.78,
+                  1.15
+                ],
+                "rotation_deg": [
+                  -28,
+                  12,
+                  -8
+                ]
+              },
+              "material": {
+                "texture": "procedural://topo_map",
+                "color": "#FFF4E0",
+                "roughness": 0.45,
+                "rim_color": "#FFCA80",
+                "rim_strength": 0.4
+              }
+            },
+            {
+              "id": "polaroid_right",
+              "type": "plane3d",
+              "width": 1.05,
+              "height": 0.88,
+              "polaroid_border": true,
+              "transform": {
+                "position": [
+                  0.55,
+                  -0.72,
+                  1.28
+                ],
+                "rotation_deg": [
+                  -24,
+                  -10,
+                  6
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#E8C9A4",
+                "roughness": 0.4,
+                "rim_color": "#FF5E3A",
+                "rim_strength": 0.55
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "s02_exploded_clutch",
+      "overlap_prev_frames": 14,
+      "transition": "whip_pan_left",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1080,
+          "height": 1920,
+          "fps": 30,
+          "duration_frames": 96,
+          "bg_color": "#090708"
+        },
+        "fonts": {},
+        "backdrops": [],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "style": {
+              "width": 1080,
+              "height": 1920,
+              "padding": [
+                180,
+                72,
+                230,
+                72
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "text",
+                "opacity": {
+                  "input": [
+                    8,
+                    22
+                  ],
+                  "output": [
+                    0,
+                    0.92
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "text": "EXPLODED MECHANICAL CUTAWAY",
+                "font_family": "mono",
+                "font_weight": "bold",
+                "font_size": 24,
+                "letter_spacing": 4,
+                "color": "#FF8C42"
+              },
+              {
+                "type": "flex_box",
+                "style": {
+                  "align_items": "center",
+                  "gap": 18
+                },
+                "children": [
+                  {
+                    "type": "path",
+                    "style": {
+                      "width": 240,
+                      "height": 80
+                    },
+                    "d": "M 0 0 L 180 0 L 230 -70",
+                    "stroke": "#FFFFFFCC",
+                    "stroke_width": 3,
+                    "trim_end": {
+                      "input": [
+                        16,
+                        42
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "ease_out_cubic",
+                      "clamp": true
+                    },
+                    "arrow_end": true,
+                    "arrow_size": 10
+                  },
+                  {
+                    "type": "rect",
+                    "style": {
+                      "padding": [
+                        14,
+                        28
+                      ]
+                    },
+                    "opacity": {
+                      "input": [
+                        22,
+                        36
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "linear",
+                      "clamp": true
+                    },
+                    "fill": "#0A0A0CCC",
+                    "stroke": "#FF5C28",
+                    "stroke_width": 2.5,
+                    "border_radius": 6,
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "[  CLUTCH SLIPPING  ]",
+                        "font_family": "mono",
+                        "font_weight": "bold",
+                        "font_size": 34,
+                        "letter_spacing": 3,
+                        "color": "#FFF5EA"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "title": "Exploded 3D Clutch Assembly",
+          "beat": "Problem",
+          "speaker": "Narrator",
+          "narration": "Driven hard, the clutch slipped — glowing white-hot under load until his own mechanics tore it apart.",
+          "camera_notes": "Orbit & push into 3D exploded PBR clutch stack with emissive orange friction disc & sparks.",
+          "status": "draft",
+          "preview_frames": [
+            12,
+            48,
+            84
+          ]
+        },
+        "cinema": {
+          "ambient_color": "#2E2528",
+          "ambient_strength": 0.24,
+          "fog_color": "#090708",
+          "fog_density": 0.055,
+          "camera": {
+            "position": [
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  -1.35,
+                  1.2
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              },
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  1.65,
+                  1.05
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              },
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  6.4,
+                  5.35
+                ],
+                "easing": "ease_out_cubic",
+                "clamp": true
+              }
+            ],
+            "target": [
+              0,
+              -0.05,
+              0
+            ],
+            "fov_deg": 40,
+            "focus_distance": 5.7,
+            "aperture": 0.3,
+            "shake_amp": 0.015,
+            "shake_freq": 3.2
+          },
+          "lights": [
+            {
+              "position": [
+                3.2,
+                4,
+                4
+              ],
+              "color": "#FFFFFF",
+              "intensity": 4.6
+            },
+            {
+              "position": [
+                -3.5,
+                -1.5,
+                2.5
+              ],
+              "color": "#FF5A1F",
+              "intensity": 5
+            },
+            {
+              "position": [
+                0,
+                2.5,
+                -3.5
+              ],
+              "color": "#88B4FF",
+              "intensity": 2.6
+            }
+          ],
+          "post_fx": {
+            "dof_enabled": true,
+            "dof_max_blur": 12,
+            "motion_blur_shutter": 0.45,
+            "bloom_threshold": 0.82,
+            "bloom_intensity": 0.65,
+            "vignette": 0.48,
+            "film_grain": 0.032,
+            "exposure": 1.05,
+            "contrast": 1.1,
+            "saturation": 1.06,
+            "warmth": 0.06,
+            "chromatic_aberration": 0.16
+          },
+          "objects": [
+            {
+              "id": "central_shaft",
+              "type": "cylinder3d",
+              "radius": 0.13,
+              "height": 4.6,
+              "segments": 32,
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#CBD4DE",
+                "metallic": 0.94,
+                "roughness": 0.22,
+                "rim_color": "#FFE4CC",
+                "rim_strength": 0.6
+              }
+            },
+            {
+              "id": "flywheel_top",
+              "type": "disc3d",
+              "outer_radius": 1.25,
+              "inner_radius": 0.28,
+              "thickness": 0.14,
+              "slots": 6,
+              "segments": 48,
+              "transform": {
+                "position": [
+                  0,
+                  {
+                    "input": [
+                      0,
+                      45,
+                      95
+                    ],
+                    "output": [
+                      0.42,
+                      1.15,
+                      1.05
+                    ],
+                    "easing": "ease_out_cubic",
+                    "clamp": true
+                  },
+                  0
+                ],
+                "rotation_deg": [
+                  90,
+                  0,
+                  {
+                    "input": [
+                      0,
+                      95
+                    ],
+                    "output": [
+                      0,
+                      260
+                    ],
+                    "easing": "linear",
+                    "clamp": true
+                  }
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#D8E0E8",
+                "metallic": 0.92,
+                "roughness": 0.24,
+                "rim_color": "#FFFFFF",
+                "rim_strength": 0.7
+              }
+            },
+            {
+              "id": "hot_friction_disc",
+              "type": "disc3d",
+              "outer_radius": 1.18,
+              "inner_radius": 0.36,
+              "thickness": 0.11,
+              "slots": 8,
+              "segments": 48,
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  0
+                ],
+                "rotation_deg": [
+                  90,
+                  0,
+                  {
+                    "input": [
+                      0,
+                      95
+                    ],
+                    "output": [
+                      0,
+                      -540
+                    ],
+                    "easing": "linear",
+                    "clamp": true
+                  }
+                ]
+              },
+              "material": {
+                "color": "#E8561A",
+                "metallic": 0.55,
+                "roughness": 0.35,
+                "emissive": "#FF3B08",
+                "emissive_strength": {
+                  "input": [
+                    0,
+                    35,
+                    85
+                  ],
+                  "output": [
+                    0.55,
+                    1.45,
+                    1.2
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "rim_color": "#FFAA44",
+                "rim_strength": 0.9
+              }
+            },
+            {
+              "id": "pressure_plate_bottom",
+              "type": "disc3d",
+              "outer_radius": 1.28,
+              "inner_radius": 0.32,
+              "thickness": 0.16,
+              "slots": 0,
+              "segments": 48,
+              "transform": {
+                "position": [
+                  0,
+                  {
+                    "input": [
+                      0,
+                      45,
+                      95
+                    ],
+                    "output": [
+                      -0.42,
+                      -1.12,
+                      -1.02
+                    ],
+                    "easing": "ease_out_cubic",
+                    "clamp": true
+                  },
+                  0
+                ],
+                "rotation_deg": [
+                  90,
+                  0,
+                  {
+                    "input": [
+                      0,
+                      95
+                    ],
+                    "output": [
+                      0,
+                      180
+                    ],
+                    "easing": "linear",
+                    "clamp": true
+                  }
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#AEB8C4",
+                "metallic": 0.9,
+                "roughness": 0.28
+              }
+            },
+            {
+              "id": "clutch_sparks",
+              "type": "spark_emitter3d",
+              "count": 42,
+              "radius": 1.18,
+              "speed": 1.85,
+              "streak_length": 0.3,
+              "seed": 1963,
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  0
+                ],
+                "rotation_deg": [
+                  90,
+                  0,
+                  0
+                ]
+              },
+              "material": {
+                "emissive": "#FF7B24",
+                "emissive_strength": 4
+              }
+            }
+          ]
+        },
+        "grade": {
+          "look": "bleach_bypass",
+          "halation": 0.65,
+          "grain": 0.55
+        }
+      },
+      "audio_transition": {
+        "filter_sweep": "low_pass_open",
+        "sweep_dur_sec": 0.75
+      }
+    },
+    {
+      "id": "s03_factory_doors",
+      "overlap_prev_frames": 16,
+      "transition": "film_burn",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1080,
+          "height": 1920,
+          "fps": 30,
+          "duration_frames": 90,
+          "bg_color": "#100D0B"
+        },
+        "fonts": {},
+        "backdrops": [],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "style": {
+              "width": 1080,
+              "height": 1920,
+              "padding": [
+                190,
+                72,
+                230,
+                72
+              ],
+              "justify_content": "end",
+              "align_items": "center",
+              "gap": 16
+            },
+            "children": [
+              {
+                "type": "text",
+                "transform": {
+                  "scale": {
+                    "spring": {
+                      "from": 1.18,
+                      "to": 1,
+                      "start_frame": 34,
+                      "stiffness": 220,
+                      "damping": 18,
+                      "mass": 1,
+                      "initial_velocity": 0
+                    }
+                  }
+                },
+                "opacity": {
+                  "input": [
+                    33,
+                    42
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "text": "NEVER LET HIM WATCH",
+                "font_family": "sans",
+                "font_weight": "extrabold",
+                "font_size": 62,
+                "color": "#FFFFFF",
+                "align": "center"
+              },
+              {
+                "type": "text",
+                "opacity": {
+                  "input": [
+                    38,
+                    50
+                  ],
+                  "output": [
+                    0,
+                    0.92
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "text": "MARANELLO SERVICE BAY · RESTRICTED",
+                "font_family": "mono",
+                "font_weight": "bold",
+                "font_size": 24,
+                "letter_spacing": 3,
+                "color": "#F87171"
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "title": "Behind Closed Maranello Doors",
+          "beat": "Conflict",
+          "speaker": "Narrator",
+          "narration": "The factory kept his car for hours — and never let him watch.",
+          "camera_notes": "Heavy weathered steel DoorPair3d slams shut across backlit workshop plate with red rim glow.",
+          "status": "draft",
+          "preview_frames": [
+            10,
+            44,
+            78
+          ]
+        },
+        "cinema": {
+          "ambient_color": "#6B5749",
+          "ambient_strength": 0.25,
+          "fog_color": "#0E0B0A",
+          "fog_density": 0.04,
+          "camera": {
+            "position": [
+              0,
+              0.12,
+              {
+                "input": [
+                  0,
+                  90
+                ],
+                "output": [
+                  5.8,
+                  4.9
+                ],
+                "easing": "ease_out_cubic",
+                "clamp": true
+              }
+            ],
+            "target": [
+              0,
+              0.12,
+              0
+            ],
+            "fov_deg": 44,
+            "focus_distance": 5,
+            "aperture": 0.25,
+            "shake_amp": {
+              "input": [
+                32,
+                36,
+                48
+              ],
+              "output": [
+                0.004,
+                0.075,
+                0.005
+              ],
+              "easing": "linear",
+              "clamp": true
+            },
+            "shake_freq": 14
+          },
+          "lights": [
+            {
+              "position": [
+                0,
+                2.4,
+                4
+              ],
+              "color": "#E8EEFF",
+              "intensity": 3.2
+            },
+            {
+              "position": [
+                0,
+                0.2,
+                -1.8
+              ],
+              "color": "#FFAD52",
+              "intensity": 5.5
+            },
+            {
+              "position": [
+                -2.8,
+                1.5,
+                2.2
+              ],
+              "color": "#D6362C",
+              "intensity": 2.4
+            }
+          ],
+          "post_fx": {
+            "dof_enabled": true,
+            "dof_max_blur": 10,
+            "motion_blur_shutter": 0.5,
+            "bloom_threshold": 0.85,
+            "bloom_intensity": 0.35,
+            "vignette": 0.5,
+            "film_grain": 0.042,
+            "exposure": 1.06,
+            "contrast": 1.09,
+            "saturation": 0.94,
+            "warmth": 0.14,
+            "chromatic_aberration": 0.1
+          },
+          "objects": [
+            {
+              "id": "workshop_backdrop",
+              "type": "plane3d",
+              "width": 3.9,
+              "height": 5.6,
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  -1.6
+                ]
+              },
+              "material": {
+                "texture": "procedural://window_grid",
+                "color": "#FFD18F",
+                "emissive": "#E68A32",
+                "emissive_strength": 0.55,
+                "unlit": true
+              }
+            },
+            {
+              "id": "factory_doors",
+              "type": "door_pair3d",
+              "total_width": 3.4,
+              "height": 5.2,
+              "thickness": 0.18,
+              "open": {
+                "input": [
+                  0,
+                  14,
+                  34
+                ],
+                "output": [
+                  0.68,
+                  0.62,
+                  0
+                ],
+                "easing": "ease_in_cubic",
+                "clamp": true
+              },
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  0.25
+                ]
+              },
+              "material": {
+                "color": "#DCE2E8",
+                "metallic": 0.68,
+                "roughness": 0.52,
+                "rim_color": "#FF6A4A",
+                "rim_strength": 0.45
+              }
+            }
+          ]
+        },
+        "grade": {
+          "look": "archival_16mm",
+          "halation": 0.85,
+          "grain": 0.65,
+          "gate_weave": 0.25
+        }
+      },
+      "audio_transition": {
+        "reverse_reverb": true,
+        "reverse_reverb_dur_sec": 0.55
+      }
+    },
+    {
+      "id": "s04_rack_focus_faceoff",
+      "overlap_prev_frames": 14,
+      "transition": "optical_cross_zoom",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1080,
+          "height": 1920,
+          "fps": 30,
+          "duration_frames": 96,
+          "bg_color": "#0B0607"
+        },
+        "fonts": {},
+        "backdrops": [],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "style": {
+              "width": 1080,
+              "height": 1920,
+              "padding": [
+                170,
+                72,
+                220,
+                72
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "text",
+                "opacity": {
+                  "input": [
+                    8,
+                    24
+                  ],
+                  "output": [
+                    0,
+                    0.95
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "text": "1963",
+                "font_family": "sans",
+                "font_weight": "extrabold",
+                "font_size": 128,
+                "color": "#EF4444"
+              },
+              {
+                "type": "rect",
+                "style": {
+                  "padding": [
+                    22,
+                    30
+                  ],
+                  "align_items": "center",
+                  "gap": 14
+                },
+                "fill": "#0B0708D8",
+                "stroke": "#EF444466",
+                "stroke_width": 1.5,
+                "border_radius": 12,
+                "children": [
+                  {
+                    "type": "text",
+                    "opacity": {
+                      "input": [
+                        10,
+                        26
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "linear",
+                      "clamp": true
+                    },
+                    "text": "10 LIRE  →  1,000 LIRE",
+                    "font_family": "mono",
+                    "font_weight": "bold",
+                    "font_size": 42,
+                    "letter_spacing": 2,
+                    "color": "#FDE68A"
+                  },
+                  {
+                    "type": "text",
+                    "opacity": {
+                      "input": [
+                        30,
+                        48
+                      ],
+                      "output": [
+                        0,
+                        1
+                      ],
+                      "easing": "linear",
+                      "clamp": true
+                    },
+                    "text": "“NEVER HANDLE A FERRARI PROPERLY”",
+                    "font_family": "serif",
+                    "italic": true,
+                    "font_weight": "bold",
+                    "font_size": 40,
+                    "color": "#FFF5F5",
+                    "align": "center"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "title": "10 Lire vs 1,000 Lire — Rack Focus",
+          "beat": "Climax",
+          "speaker": "Enzo Ferrari",
+          "narration": "Ten lire for a tractor. A thousand from Ferrari. 'You can drive a tractor, Lamborghini — never a Ferrari.'",
+          "camera_notes": "Shallow DoF aperture=0.82 racks focus cleanly from foreground bronze coin (2.5m) to rear neon crimson monolith (5.5m).",
+          "status": "draft",
+          "preview_frames": [
+            14,
+            48,
+            84
+          ]
+        },
+        "cinema": {
+          "ambient_color": "#2A1518",
+          "ambient_strength": 0.22,
+          "fog_color": "#0C0608",
+          "fog_density": 0.05,
+          "camera": {
+            "position": [
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  -0.28,
+                  0.28
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              },
+              0.15,
+              4.6
+            ],
+            "target": [
+              0,
+              0,
+              0
+            ],
+            "fov_deg": 36,
+            "focus_distance": {
+              "input": [
+                0,
+                32,
+                66,
+                95
+              ],
+              "output": [
+                2.45,
+                2.45,
+                5.45,
+                2.55
+              ],
+              "easing": "ease_in_out_cubic",
+              "clamp": true
+            },
+            "aperture": 0.82,
+            "shake_amp": 0.008,
+            "shake_freq": 1.5
+          },
+          "lights": [
+            {
+              "position": [
+                -2.5,
+                2.5,
+                4
+              ],
+              "color": "#FFE3BD",
+              "intensity": 3.4
+            },
+            {
+              "position": [
+                2.2,
+                1.8,
+                -1.8
+              ],
+              "color": "#FF1E2D",
+              "intensity": 6.5
+            },
+            {
+              "position": [
+                0,
+                -2,
+                2.5
+              ],
+              "color": "#F59E0B",
+              "intensity": 2
+            }
+          ],
+          "post_fx": {
+            "dof_enabled": true,
+            "dof_max_blur": 18,
+            "motion_blur_shutter": 0.25,
+            "bloom_threshold": 0.78,
+            "bloom_intensity": 0.72,
+            "vignette": 0.56,
+            "film_grain": 0.038,
+            "exposure": 1.05,
+            "contrast": 1.12,
+            "saturation": 1.08,
+            "warmth": 0.08,
+            "chromatic_aberration": 0.14
+          },
+          "objects": [
+            {
+              "id": "neon_bar_bg",
+              "type": "box3d",
+              "width": 2.9,
+              "height": 0.34,
+              "depth": 0.14,
+              "transform": {
+                "position": [
+                  0,
+                  1.25,
+                  -1.35
+                ]
+              },
+              "material": {
+                "color": "#FF2A2A",
+                "emissive": "#FF1820",
+                "emissive_strength": 3.4,
+                "unlit": true
+              }
+            },
+            {
+              "id": "rear_plate_ferrari",
+              "type": "plane3d",
+              "width": 1.85,
+              "height": 2.3,
+              "polaroid_border": true,
+              "transform": {
+                "position": [
+                  0.48,
+                  -0.05,
+                  -0.9
+                ],
+                "rotation_deg": [
+                  0,
+                  -14,
+                  2
+                ]
+              },
+              "material": {
+                "texture": "procedural://asphalt",
+                "color": "#E8C0B4",
+                "roughness": 0.42,
+                "rim_color": "#FF2E36",
+                "rim_strength": 1.6
+              }
+            },
+            {
+              "id": "foreground_coin",
+              "type": "cylinder3d",
+              "radius": 0.52,
+              "height": 0.1,
+              "segments": 48,
+              "transform": {
+                "position": [
+                  -0.46,
+                  -0.18,
+                  2.1
+                ],
+                "rotation_deg": [
+                  76,
+                  {
+                    "input": [
+                      0,
+                      95
+                    ],
+                    "output": [
+                      -18,
+                      38
+                    ],
+                    "easing": "linear",
+                    "clamp": true
+                  },
+                  12
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#E8B968",
+                "metallic": 0.92,
+                "roughness": 0.24,
+                "rim_color": "#FFE3A0",
+                "rim_strength": 0.9
+              }
+            }
+          ]
+        },
+        "grade": {
+          "look": "barry_lyndon",
+          "halation": 0.95,
+          "diffusion": 0.32,
+          "grain": 0.55
+        }
+      }
+    },
+    {
+      "id": "s05_aperture_finale",
+      "overlap_prev_frames": 18,
+      "transition": "anamorphic_streak_wipe",
+      "scene": {
+        "version": 1,
+        "canvas": {
+          "width": 1080,
+          "height": 1920,
+          "fps": 30,
+          "duration_frames": 96,
+          "bg_color": "#090A0E"
+        },
+        "fonts": {},
+        "backdrops": [],
+        "nodes": [
+          {
+            "type": "flex_box",
+            "style": {
+              "width": 1080,
+              "height": 1920,
+              "padding": [
+                190,
+                72,
+                230,
+                72
+              ],
+              "justify_content": "space_between",
+              "align_items": "center"
+            },
+            "children": [
+              {
+                "type": "rect",
+                "style": {
+                  "padding": [
+                    12,
+                    24
+                  ]
+                },
+                "opacity": {
+                  "input": [
+                    38,
+                    54
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "fill": "#14110EE0",
+                "stroke": "#F5B841",
+                "stroke_width": 2,
+                "border_radius": 6,
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "[  MARANELLO  ↔  SANT'AGATA · 34 KM  ]",
+                    "font_family": "mono",
+                    "font_weight": "bold",
+                    "font_size": 24,
+                    "letter_spacing": 2,
+                    "color": "#FFF4DE"
+                  }
+                ]
+              },
+              {
+                "type": "rect",
+                "style": {
+                  "padding": [
+                    20,
+                    32
+                  ],
+                  "align_items": "center",
+                  "gap": 12
+                },
+                "opacity": {
+                  "input": [
+                    34,
+                    52
+                  ],
+                  "output": [
+                    0,
+                    1
+                  ],
+                  "easing": "linear",
+                  "clamp": true
+                },
+                "fill": "#0D0C0EE0",
+                "stroke": "#F5B84166",
+                "stroke_width": 1.5,
+                "border_radius": 12,
+                "children": [
+                  {
+                    "type": "text",
+                    "transform": {
+                      "translate_y": {
+                        "spring": {
+                          "from": 26,
+                          "to": 0,
+                          "start_frame": 34,
+                          "stiffness": 170,
+                          "damping": 18,
+                          "mass": 1,
+                          "initial_velocity": 0
+                        }
+                      }
+                    },
+                    "text": "LAMBORGHINI",
+                    "font_family": "sans",
+                    "font_weight": "extrabold",
+                    "font_size": 82,
+                    "letter_spacing": 4,
+                    "color": "#FFFFFF"
+                  },
+                  {
+                    "type": "text",
+                    "text": "BUILT WITH VIDEO CORTEX · RUST VULKAN + MODAL FOLEY",
+                    "font_family": "mono",
+                    "font_weight": "semibold",
+                    "font_size": 19,
+                    "letter_spacing": 2,
+                    "color": "#F5C06B"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "title": "Through the Clutch — Sant'Agata 34 KM",
+          "beat": "Resolution",
+          "speaker": "Narrator",
+          "narration": "Thirty-four kilometers down the road, one bad clutch turned a tractor maker into Ferrari's fiercest rival.",
+          "camera_notes": "Camera flies straight through the spinning slotted red clutch aperture onto the Sant'Agata topo map & gear.",
+          "status": "draft",
+          "preview_frames": [
+            14,
+            48,
+            82
+          ]
+        },
+        "cinema": {
+          "ambient_color": "#222530",
+          "ambient_strength": 0.28,
+          "fog_color": "#090A0E",
+          "fog_density": 0.035,
+          "camera": {
+            "position": [
+              0,
+              0,
+              {
+                "input": [
+                  0,
+                  95
+                ],
+                "output": [
+                  4.6,
+                  -1.8
+                ],
+                "easing": "ease_in_out_cubic",
+                "clamp": true
+              }
+            ],
+            "target": [
+              0,
+              0,
+              -5
+            ],
+            "roll_deg": {
+              "input": [
+                0,
+                95
+              ],
+              "output": [
+                -10,
+                6
+              ],
+              "easing": "ease_in_out_cubic",
+              "clamp": true
+            },
+            "fov_deg": 46,
+            "focus_distance": {
+              "input": [
+                0,
+                48,
+                95
+              ],
+              "output": [
+                2.4,
+                3.6,
+                2.8
+              ],
+              "easing": "linear",
+              "clamp": true
+            },
+            "aperture": 0.42,
+            "shake_amp": 0.01,
+            "shake_freq": 2.5
+          },
+          "lights": [
+            {
+              "position": [
+                2.2,
+                2.8,
+                -1.5
+              ],
+              "color": "#FFF2DE",
+              "intensity": 5.5
+            },
+            {
+              "position": [
+                -2.4,
+                -1.2,
+                -2
+              ],
+              "color": "#FF4A2A",
+              "intensity": 4.5
+            },
+            {
+              "position": [
+                0,
+                1.5,
+                -2.6
+              ],
+              "color": "#FFD685",
+              "intensity": 4.8
+            }
+          ],
+          "post_fx": {
+            "dof_enabled": true,
+            "dof_max_blur": 14,
+            "motion_blur_shutter": 0.55,
+            "bloom_threshold": 0.8,
+            "bloom_intensity": 0.62,
+            "vignette": 0.45,
+            "film_grain": 0.035,
+            "exposure": 1.06,
+            "contrast": 1.08,
+            "saturation": 1.04,
+            "warmth": 0.1,
+            "chromatic_aberration": 0.14
+          },
+          "objects": [
+            {
+              "id": "flythrough_clutch",
+              "type": "disc3d",
+              "outer_radius": 2.1,
+              "inner_radius": 0.92,
+              "thickness": 0.16,
+              "slots": 6,
+              "segments": 64,
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  1.4
+                ],
+                "rotation_deg": [
+                  0,
+                  0,
+                  {
+                    "input": [
+                      0,
+                      95
+                    ],
+                    "output": [
+                      0,
+                      220
+                    ],
+                    "easing": "linear",
+                    "clamp": true
+                  }
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#383D46",
+                "metallic": 0.9,
+                "roughness": 0.25,
+                "emissive": "#E11D24",
+                "emissive_strength": 1.25,
+                "rim_color": "#FF6B4A",
+                "rim_strength": 1.2
+              }
+            },
+            {
+              "id": "sant_agata_map",
+              "type": "plane3d",
+              "width": 4.8,
+              "height": 5.8,
+              "transform": {
+                "position": [
+                  0,
+                  0,
+                  -5.2
+                ],
+                "rotation_deg": [
+                  -8,
+                  0,
+                  4
+                ]
+              },
+              "material": {
+                "texture": "procedural://topo_map",
+                "color": "#F6EAD4",
+                "roughness": 0.78
+              }
+            },
+            {
+              "id": "gear_emblem",
+              "type": "gear3d",
+              "outer_radius": 0.95,
+              "inner_radius": 0.34,
+              "thickness": 0.18,
+              "teeth": 18,
+              "transform": {
+                "position": [
+                  0,
+                  -0.1,
+                  -4.4
+                ],
+                "rotation_deg": [
+                  12,
+                  0,
+                  {
+                    "input": [
+                      0,
+                      95
+                    ],
+                    "output": [
+                      0,
+                      -180
+                    ],
+                    "easing": "linear",
+                    "clamp": true
+                  }
+                ]
+              },
+              "material": {
+                "texture": "procedural://brushed_metal",
+                "color": "#F5C458",
+                "metallic": 0.72,
+                "roughness": 0.28,
+                "emissive": "#8A5410",
+                "emissive_strength": 0.35,
+                "rim_color": "#FFF4CC",
+                "rim_strength": 1.1
+              }
+            }
+          ]
+        },
+        "grade": {
+          "look": "kodak_500t",
+          "anamorphic_flare": 0.48,
+          "halation": 0.8
+        }
+      },
+      "audio_transition": {
+        "filter_sweep": "high_pass_open",
+        "sweep_dur_sec": 0.65
+      }
+    }
+  ],
+  "audio_map": {
+    "sample_rate": 48000,
+    "duration_sec": 15,
+    "sfx_gain": 0.78,
+    "reverb_mix": 0.18,
+    "auto_transition_sfx": true,
+    "procedural_score": {
+      "mood": "tense_documentary",
+      "bpm": 112,
+      "root_hz": 73.42,
+      "gain": 0.3,
+      "duck_weight": 0.8,
+      "accent_times_sec": [
+        0,
+        3,
+        6.2,
+        9.2,
+        12.2
+      ]
+    },
+    "sfx": [
+      {
+        "time_sec": 0.15,
+        "kind": {
+          "type": "sub_drop",
+          "start_hz": 84,
+          "end_hz": 28,
+          "dur_s": 0.75
+        },
+        "pan": 0,
+        "gain": 0.9
+      },
+      {
+        "time_sec": 1.45,
+        "kind": {
+          "type": "paper_snap",
+          "stiffness": 0.85
+        },
+        "pan": -0.35,
+        "gain": 0.85
+      },
+      {
+        "time_sec": 2.85,
+        "kind": {
+          "type": "whip_whoosh",
+          "dur_s": 0.34,
+          "pan_start": -0.9,
+          "pan_end": 0.9,
+          "pitch_hz": 760
+        },
+        "pan": 0,
+        "gain": 0.85
+      },
+      {
+        "time_sec": 3.2,
+        "kind": {
+          "type": "metallic_impact",
+          "material": "steel",
+          "size": 1.1,
+          "hardness": 0.85,
+          "decay_s": 0.65
+        },
+        "pan": 0.1,
+        "gain": 0.82
+      },
+      {
+        "time_sec": 3.55,
+        "kind": {
+          "type": "spark_crackle",
+          "dur_s": 1.8,
+          "density": 44
+        },
+        "pan": 0,
+        "gain": 0.7
+      },
+      {
+        "time_sec": 4.9,
+        "kind": {
+          "type": "mechanical_ratchet",
+          "clicks": 9,
+          "rate_hz": 15,
+          "pitch_hz": 1520
+        },
+        "pan": -0.2,
+        "gain": 0.72
+      },
+      {
+        "time_sec": 6.35,
+        "kind": {
+          "type": "door_slam",
+          "weight": 1.35
+        },
+        "pan": 0,
+        "gain": 1
+      },
+      {
+        "time_sec": 9.2,
+        "kind": {
+          "type": "tension_riser",
+          "dur_s": 1.6,
+          "start_hz": 85,
+          "end_hz": 880
+        },
+        "pan": 0,
+        "gain": 0.65
+      },
+      {
+        "time_sec": 9.9,
+        "kind": {
+          "type": "coin_drop",
+          "bounces": 5,
+          "base_freq_hz": 2650
+        },
+        "pan": -0.4,
+        "gain": 0.85
+      },
+      {
+        "time_sec": 10.95,
+        "kind": {
+          "type": "paper_snap",
+          "stiffness": 1.1
+        },
+        "pan": 0.4,
+        "gain": 0.88
+      },
+      {
+        "time_sec": 12.15,
+        "kind": {
+          "type": "engine_rev",
+          "dur_s": 2.2,
+          "start_rpm": 1400,
+          "peak_rpm": 7600,
+          "end_rpm": 2800,
+          "cylinders": 12
+        },
+        "pan": 0,
+        "gain": 0.88
+      },
+      {
+        "time_sec": 14.1,
+        "kind": {
+          "type": "sub_drop",
+          "start_hz": 90,
+          "end_hz": 26,
+          "dur_s": 0.85
+        },
+        "pan": 0,
+        "gain": 0.95
+      }
+    ]
+  },
+  "grade": {
+    "look": "kodak_500t",
+    "halation": 0.72,
+    "grain": 0.52
+  }
+}

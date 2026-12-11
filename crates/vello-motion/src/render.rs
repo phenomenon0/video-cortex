@@ -1,18 +1,19 @@
 use crate::anim::{eval_anim, eval_color, eval_color_rgba};
+use crate::assets::AssetLibrary;
 use crate::backdrop::{build_linear_gradient, draw_backdrops};
 use crate::diagram::{ConnectorSpec, DiagramGraphSpec, NodeRect, layout_diagram, route_connector};
 use crate::fonts::FontLibrary;
 use crate::ir::{
-    DropShadow, FontWeight, LineCapKind, LineJoinKind, LinearGradientSpec, Node, NodeKind, SceneIr,
-    TextAlign,
+    DropShadow, FontWeight, ImageFit, LineCapKind, LineJoinKind, LinearGradientSpec, Node,
+    NodeKind, SceneIr, TextAlign,
 };
-use crate::layout::{LayoutBox, compute_scene_layout, format_text_content};
+use crate::layout::{LayoutBox, compute_scene_layout_with_assets, format_text_content};
 use crate::svg_path::{build_arrowhead, parse_svg_path, trim_bez_path};
 use crate::timeline::StaticBackdropCache;
 use anyhow::Result;
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke};
-use vello::peniko::{BlendMode, Color, Fill, Gradient};
+use vello::peniko::{BlendMode, Color, Fill, Gradient, ImageBrush, ImageQuality};
 
 /// Build a complete `vello::Scene` for a single `frame` of `scene_ir`.
 pub fn build_frame_scene(
@@ -31,6 +32,32 @@ pub fn build_frame_scene(
 pub fn append_frame_scene(
     scene_ir: &SceneIr,
     fonts: &mut FontLibrary,
+    frame: u32,
+    scene: &mut Scene,
+    cache_key: Option<&str>,
+    backdrop_cache: Option<&mut StaticBackdropCache>,
+    slice_alpha: f32,
+    clip_x_norm: Option<[f32; 2]>,
+) -> Result<Color> {
+    append_frame_scene_with_assets(
+        scene_ir,
+        fonts,
+        None,
+        frame,
+        scene,
+        cache_key,
+        backdrop_cache,
+        slice_alpha,
+        clip_x_norm,
+    )
+}
+
+/// Append a rendered scene slice into `scene` with raster `AssetLibrary` support for `Image` nodes.
+#[allow(clippy::too_many_arguments)]
+pub fn append_frame_scene_with_assets(
+    scene_ir: &SceneIr,
+    fonts: &mut FontLibrary,
+    mut assets: Option<&mut AssetLibrary>,
     frame: u32,
     scene: &mut Scene,
     cache_key: Option<&str>,
@@ -79,7 +106,7 @@ pub fn append_frame_scene(
     }
 
     // 2. CSS Flexbox/Grid layout pass via Taffy
-    let boxes = compute_scene_layout(scene_ir, fonts, f)?;
+    let boxes = compute_scene_layout_with_assets(scene_ir, fonts, assets.as_deref_mut(), f)?;
 
     // 2b. Collect named NodeRects for port-attached <Connector> nodes
     let mut named_rects: Vec<NodeRect> = Vec::new();
@@ -94,6 +121,7 @@ pub fn append_frame_scene(
         render_node(
             scene,
             fonts,
+            assets.as_deref_mut(),
             node,
             &boxes,
             &named_rects,
@@ -139,6 +167,7 @@ fn count_subtree(node: &Node) -> usize {
 fn render_node(
     scene: &mut Scene,
     fonts: &mut FontLibrary,
+    mut assets: Option<&mut AssetLibrary>,
     node: &Node,
     boxes: &[LayoutBox],
     named_rects: &[NodeRect],
@@ -237,8 +266,18 @@ fn render_node(
             };
             for child in children {
                 render_node(
-                    scene, fonts, child, boxes, named_rects, cursor, xform, alpha, frame_u32,
-                    frame, fps,
+                    scene,
+                    fonts,
+                    assets.as_deref_mut(),
+                    child,
+                    boxes,
+                    named_rects,
+                    cursor,
+                    xform,
+                    alpha,
+                    frame_u32,
+                    frame,
+                    fps,
                 )?;
             }
             if clipped {
@@ -278,8 +317,18 @@ fn render_node(
             };
             for child in children {
                 render_node(
-                    scene, fonts, child, boxes, named_rects, cursor, xform, alpha, frame_u32,
-                    frame, fps,
+                    scene,
+                    fonts,
+                    assets.as_deref_mut(),
+                    child,
+                    boxes,
+                    named_rects,
+                    cursor,
+                    xform,
+                    alpha,
+                    frame_u32,
+                    frame,
+                    fps,
                 )?;
             }
             if clipped {
@@ -734,6 +783,148 @@ fn render_node(
         }
         NodeKind::Diagram(spec) => {
             draw_diagram_node(scene, fonts, xform, rect, spec, frame, fps, alpha)?;
+        }
+        NodeKind::Image {
+            src,
+            fit,
+            border_radius,
+            stroke,
+            stroke_width,
+            shadow,
+            crop_x,
+            crop_y,
+            zoom,
+            polaroid,
+            caption,
+            sepia,
+        } => {
+            let Some(lib) = assets.as_deref_mut() else {
+                return Ok(());
+            };
+            let sepia_amt = eval_anim(sepia, frame, fps).clamp(0.0, 1.0) as f32;
+            let decoded = lib.load_image_sepia(src, sepia_amt)?;
+            let img_data = &decoded.peniko;
+
+            // Optional drop shadow behind outer plate
+            if let Some(sh) = shadow {
+                let sh_col = eval_color(&sh.color, frame, alpha);
+                let sh_rect = Rect::new(
+                    rect.x0 + sh.offset_x,
+                    rect.y0 + sh.offset_y,
+                    rect.x1 + sh.offset_x,
+                    rect.y1 + sh.offset_y,
+                );
+                scene.draw_blurred_rounded_rect(
+                    xform,
+                    sh_rect,
+                    sh_col,
+                    *border_radius,
+                    sh.blur.max(0.5),
+                );
+            }
+
+            let inner_rect = if *polaroid {
+                let pad_side = (layout.width * 0.055).clamp(8.0, 26.0);
+                let pad_bottom = (layout.height * 0.16).clamp(24.0, 68.0);
+                let mat_rr = RoundedRect::from_rect(rect, (*border_radius).max(3.0));
+                scene.fill(
+                    Fill::NonZero,
+                    xform,
+                    Color::new([0.96, 0.94, 0.89, alpha]),
+                    None,
+                    &mat_rr,
+                );
+                scene.stroke(
+                    &Stroke::new(1.2),
+                    xform,
+                    Color::new([0.76, 0.72, 0.64, alpha * 0.75]),
+                    None,
+                    &mat_rr,
+                );
+                Rect::new(
+                    rect.x0 + pad_side,
+                    rect.y0 + pad_side,
+                    (rect.x1 - pad_side).max(rect.x0 + 4.0),
+                    (rect.y1 - pad_bottom).max(rect.y0 + 4.0),
+                )
+            } else {
+                rect
+            };
+
+            let iw = img_data.width.max(1) as f64;
+            let ih = img_data.height.max(1) as f64;
+            let rw = inner_rect.width().max(1.0);
+            let rh = inner_rect.height().max(1.0);
+            let z = eval_anim(zoom, frame, fps).max(0.1);
+            let cx = eval_anim(crop_x, frame, fps).clamp(0.0, 1.0);
+            let cy = eval_anim(crop_y, frame, fps).clamp(0.0, 1.0);
+
+            let (sx, sy) = match fit {
+                ImageFit::Cover => {
+                    let s = (rw / iw).max(rh / ih) * z;
+                    (s, s)
+                }
+                ImageFit::Contain => {
+                    let s = (rw / iw).min(rh / ih) * z;
+                    (s, s)
+                }
+                ImageFit::Fill => ((rw / iw) * z, (rh / ih) * z),
+                ImageFit::Native => (z, z),
+            };
+            let drawn_w = iw * sx;
+            let drawn_h = ih * sy;
+            let ox = inner_rect.x0 + (rw - drawn_w) * cx;
+            let oy = inner_rect.y0 + (rh - drawn_h) * cy;
+
+            let clip_shape = RoundedRect::from_rect(
+                inner_rect,
+                if *polaroid { 2.0 } else { *border_radius },
+            );
+            scene.push_clip_layer(Fill::NonZero, xform, &clip_shape);
+            let brush = ImageBrush::new(img_data.clone())
+                .with_quality(ImageQuality::Medium)
+                .multiply_alpha(alpha);
+            let img_xform = xform * Affine::translate((ox, oy)) * Affine::scale_non_uniform(sx, sy);
+            scene.draw_image(&brush, img_xform);
+            scene.pop_layer();
+
+            if let Some(sc) = stroke
+                && *stroke_width > 0.0
+            {
+                let outer_rr = RoundedRect::from_rect(rect, *border_radius);
+                scene.stroke(
+                    &Stroke::new(*stroke_width),
+                    xform,
+                    eval_color(sc, frame, alpha),
+                    None,
+                    &outer_rr,
+                );
+            }
+
+            if *polaroid
+                && let Some(cap_text) = caption
+                && !cap_text.trim().is_empty()
+            {
+                let cap_fs = (layout.width * 0.052).clamp(11.0, 24.0);
+                if let Ok((loaded_f, glyphs, tw, cap_h)) = fonts.shape_single_line_origin(
+                    cap_text,
+                    "serif",
+                    FontWeight::Regular,
+                    true,
+                    cap_fs,
+                    0.3,
+                ) {
+                    let tx = rect.x0 + (rect.width() - tw) * 0.5;
+                    let ty = inner_rect.y1 + (rect.y1 - inner_rect.y1 + cap_h) * 0.5;
+                    scene
+                        .draw_glyphs(&loaded_f.data)
+                        .font_size(cap_fs as f32)
+                        .transform(xform * Affine::translate((tx, ty)))
+                        .brush(Color::new([0.20, 0.17, 0.14, alpha * 0.92]))
+                        .hint(false)
+                        .draw(Fill::NonZero, glyphs.into_iter());
+                }
+            }
         }
     }
 

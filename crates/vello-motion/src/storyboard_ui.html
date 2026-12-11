@@ -1,0 +1,1577 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Video Cortex — Visual Storyboard &amp; Direction Studio</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #f7f7f5;
+    --bg-hover: #efefec;
+    --bg-elevated: #ffffff;
+    --border: #e6e5e0;
+    --border-strong: #d4d3cd;
+    --text: #37352f;
+    --text-muted: #787774;
+    --text-faint: #a1a09b;
+    --accent: #2f2e2b;
+    --accent-fg: #ffffff;
+    --pill-draft-bg: #f1f1ef;
+    --pill-draft-fg: #5c5b57;
+    --pill-approved-bg: #e7f4ec;
+    --pill-approved-fg: #1d6b42;
+    --pill-revise-bg: #fdf1e4;
+    --pill-revise-fg: #9c4a10;
+    --pill-cut-bg: #fbeaea;
+    --pill-cut-fg: #9e2a2b;
+    --shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.04);
+    --shadow-drawer: -8px 0 32px rgba(15, 15, 15, 0.09);
+    --radius: 8px;
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #191919;
+    --bg-subtle: #202020;
+    --bg-hover: #2a2a2a;
+    --bg-elevated: #222222;
+    --border: #2f2f2f;
+    --border-strong: #3f3f3f;
+    --text: #e6e6e4;
+    --text-muted: #9b9a97;
+    --text-faint: #6c6b68;
+    --accent: #e6e6e4;
+    --accent-fg: #191919;
+    --pill-draft-bg: #2b2b2b;
+    --pill-draft-fg: #b4b4b0;
+    --pill-approved-bg: #1a3326;
+    --pill-approved-fg: #6fd39e;
+    --pill-revise-bg: #3a2614;
+    --pill-revise-fg: #f3a45e;
+    --pill-cut-bg: #3a1d1e;
+    --pill-cut-fg: #f08080;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-drawer: -8px 0 36px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, input, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    border-radius: 6px;
+    padding: 6px 11px;
+    transition: background 120ms ease, border-color 120ms ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  button:hover { background: var(--bg-hover); }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 1px;
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+    font-weight: 500;
+  }
+  .btn-primary:hover { opacity: 0.9; background: var(--accent); }
+
+  .btn-ghost {
+    border-color: transparent;
+    background: transparent;
+  }
+  .btn-ghost:hover { background: var(--bg-hover); }
+
+  .btn-active {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    font-weight: 500;
+  }
+
+  .shell {
+    display: flex;
+    min-height: 100vh;
+    width: 100%;
+    overflow-x: clip;
+  }
+
+  /* Quiet Notion-style Sidebar */
+  .sidebar {
+    width: 248px;
+    flex-shrink: 0;
+    background: var(--bg-subtle);
+    border-right: 1px solid var(--border);
+    padding: 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px;
+  }
+  .brand-title {
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .brand-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+
+  .progress-wrap {
+    padding: 0 6px;
+  }
+  .progress-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .progress-track {
+    height: 5px;
+    background: var(--border);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--pill-approved-fg);
+    width: 0%;
+    transition: width 220ms ease;
+  }
+
+  .sidebar-section-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-faint);
+    padding: 0 6px;
+    margin-bottom: 6px;
+  }
+
+  .scene-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .scene-nav-btn {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+    border: none;
+    background: transparent;
+    padding: 7px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .scene-nav-btn:hover { background: var(--bg-hover); }
+  .scene-nav-btn.is-selected { background: var(--bg-hover); font-weight: 500; }
+  .scene-nav-num {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-faint);
+    width: 20px;
+    flex-shrink: 0;
+  }
+  .scene-nav-title {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot-draft { background: var(--text-faint); }
+  .dot-approved { background: var(--pill-approved-fg); }
+  .dot-revise { background: var(--pill-revise-fg); }
+  .dot-cut { background: var(--pill-cut-fg); }
+
+  .sidebar-actions {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .sidebar-actions button { width: 100%; justify-content: center; }
+
+  /* Generous Document Canvas */
+  .main {
+    flex: 1;
+    min-width: 0;
+    padding: 36px 40px 80px;
+  }
+  .canvas {
+    max-width: 1000px;
+    margin: 0 auto;
+  }
+
+  .mobile-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-subtle);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .doc-header {
+    margin-bottom: 28px;
+  }
+  .doc-title {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+  }
+  .doc-meta {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--text-muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+  }
+  .doc-meta code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text);
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 16px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid var(--border);
+  }
+  .toolbar-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .seg-group {
+    display: inline-flex;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-group button {
+    border: none;
+    background: transparent;
+    padding: 4px 10px;
+    font-size: 12.5px;
+    border-radius: 5px;
+    color: var(--text-muted);
+  }
+  .seg-group button.is-active {
+    background: var(--bg-elevated);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+    font-weight: 500;
+  }
+
+  /* Storyboard Board Grid */
+  .board-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 24px;
+  }
+  .board-grid.is-portrait {
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  }
+
+  .scene-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: border-color 140ms ease, transform 140ms ease;
+  }
+  .scene-card:hover {
+    border-color: var(--border-strong);
+  }
+  .scene-card.is-cut {
+    opacity: 0.52;
+  }
+
+  .frame-stage {
+    position: relative;
+    background: #101216;
+    width: 100%;
+    overflow: hidden;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .frame-stage img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+  }
+  .board-grid.is-portrait .frame-stage img {
+    max-height: 310px;
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
+  }
+
+  .card-meta-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 7px 12px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .safe-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: none;
+  }
+  .show-guides .safe-overlay { display: block; }
+
+  .frame-top-bar {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+  }
+  .tc-chip {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(15, 16, 20, 0.76);
+    color: #f4f4f2;
+    backdrop-filter: blur(4px);
+  }
+
+  .beat-strip {
+    display: flex;
+    gap: 4px;
+    padding: 8px 12px 0;
+  }
+  .beat-tab {
+    flex: 1;
+    justify-content: center;
+    padding: 3px 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    border-color: transparent;
+  }
+  .beat-tab.is-active {
+    background: var(--bg-hover);
+    color: var(--text);
+    border-color: var(--border-strong);
+    font-weight: 500;
+  }
+
+  .scene-body {
+    padding: 12px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+  }
+  .scene-title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .scene-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text);
+  }
+  .scene-narration {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-muted);
+    line-height: 1.48;
+  }
+  .scene-note-preview {
+    font-size: 12px;
+    color: var(--pill-revise-fg);
+    background: var(--pill-revise-bg);
+    border-radius: 6px;
+    padding: 6px 9px;
+    line-height: 1.4;
+  }
+  .scene-footer {
+    margin-top: auto;
+    padding-top: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 99px;
+  }
+  .pill-draft { background: var(--pill-draft-bg); color: var(--pill-draft-fg); }
+  .pill-approved { background: var(--pill-approved-bg); color: var(--pill-approved-fg); }
+  .pill-revise { background: var(--pill-revise-bg); color: var(--pill-revise-fg); }
+  .pill-cut { background: var(--pill-cut-bg); color: var(--pill-cut-fg); }
+
+  /* Sequence / Table View */
+  .seq-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border);
+  }
+  .seq-row {
+    display: grid;
+    grid-template-columns: 200px 1fr auto;
+    gap: 20px;
+    padding: 18px 8px;
+    border-bottom: 1px solid var(--border);
+    align-items: start;
+  }
+  .seq-row.is-cut { opacity: 0.5; }
+  .seq-thumbs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+  .seq-thumbs img {
+    width: 100%;
+    height: auto;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    display: block;
+    background: #101216;
+  }
+  .seq-meta-line {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 6px;
+  }
+
+  /* Side-Peek Direction Drawer */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 15, 15, 0.22);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease;
+    z-index: 40;
+  }
+  .drawer-backdrop.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 440px;
+    max-width: 100vw;
+    background: var(--bg);
+    border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-drawer);
+    transform: translateX(100%);
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+  }
+  .drawer.is-open { transform: translateX(0); }
+
+  .drawer-head {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .drawer-foot {
+    padding: 14px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-subtle);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .drawer-preview {
+    position: relative;
+    background: #101216;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    max-height: 360px;
+    display: flex;
+    justify-content: center;
+  }
+  .drawer-preview img {
+    max-height: 360px;
+    width: auto;
+    max-width: 100%;
+    display: block;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .field label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .field input[type="text"],
+  .field input[type="number"],
+  .field select,
+  .field textarea {
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-subtle);
+  }
+  .field textarea {
+    min-height: 82px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+
+  .field-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .status-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%) translateY(16px);
+    background: var(--accent);
+    color: var(--accent-fg);
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 180ms ease;
+    z-index: 80;
+  }
+  .toast.is-shown {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  @media (max-width: 860px) {
+    .mobile-bar { display: flex; gap: 10px; }
+    .mobile-bar strong {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: center;
+    }
+    .sidebar {
+      position: fixed;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      z-index: 60;
+      transform: translateX(-100%);
+      transition: transform 180ms ease;
+    }
+    .sidebar.is-open { transform: translateX(0); }
+    .main { padding: 18px 14px 64px; width: 100%; max-width: 100vw; }
+    .canvas { max-width: 100%; }
+    .doc-title { font-size: 21px; }
+    .doc-meta { gap: 8px 12px; font-size: 12px; }
+    .seq-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .board-grid, .board-grid.is-portrait {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+    .board-grid.is-portrait .frame-stage img {
+      max-height: 360px;
+    }
+    .field-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+</head>
+<body>
+<header class="mobile-bar">
+  <button type="button" id="mobile-menu-btn" aria-label="Toggle scene sidebar">Scenes</button>
+  <strong id="mobile-title" style="font-size:13px;">Storyboard</strong>
+  <button type="button" id="mobile-theme-btn">Dark</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Storyboard navigation">
+    <div class="brand">
+      <div>
+        <div class="brand-title">Video Cortex Studio</div>
+        <div class="brand-sub" id="sidebar-spec">Storyboard Preview</div>
+      </div>
+      <div style="display:flex;gap:4px;">
+        <button type="button" class="btn-ghost" id="theme-toggle" title="Toggle light/dark theme">Dark</button>
+        <button type="button" class="btn-ghost" id="sidebar-close-btn" style="display:none;" aria-label="Close sidebar">Close</button>
+      </div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-label">
+        <span>Direction Sign-Off</span>
+        <span id="approval-count">0 / 0</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="approval-fill"></div></div>
+    </div>
+
+    <div>
+      <div class="sidebar-section-label">Scenes</div>
+      <nav class="scene-nav" id="scene-nav"></nav>
+    </div>
+
+    <div class="sidebar-actions">
+      <button type="button" class="btn-primary" id="export-dir-btn">Export direction.json</button>
+      <button type="button" id="copy-brief-btn">Copy Agent Direction Brief</button>
+      <button type="button" id="live-apply-btn" style="display:none;">Apply &amp; Re-Preview Live</button>
+    </div>
+  </aside>
+
+  <main class="main" id="main-area">
+    <div class="canvas">
+      <div class="doc-header">
+        <h1 class="doc-title" id="film-title">Visual Storyboard</h1>
+        <div class="doc-meta" id="film-meta"></div>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <div class="seg-group" role="group" aria-label="View layout">
+            <button type="button" id="view-board-btn" class="is-active">Board</button>
+            <button type="button" id="view-seq-btn">Sequence</button>
+          </div>
+          <div class="seg-group" role="group" aria-label="Filter status">
+            <button type="button" class="filter-btn is-active" data-filter="all">All</button>
+            <button type="button" class="filter-btn" data-filter="review">Needs Review</button>
+            <button type="button" class="filter-btn" data-filter="revise">Revise</button>
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <div class="seg-group" role="group" aria-label="Preview beat">
+            <button type="button" class="beat-global-btn" data-beat="0">Entry</button>
+            <button type="button" class="beat-global-btn is-active" data-beat="1">Hero</button>
+            <button type="button" class="beat-global-btn" data-beat="2">Exit</button>
+          </div>
+          <button type="button" id="guides-toggle">Safe Zones</button>
+        </div>
+      </div>
+
+      <section id="storyboard-mount" aria-label="Storyboard scenes"></section>
+    </div>
+  </main>
+</div>
+
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<aside class="drawer" id="drawer" aria-label="Scene direction panel">
+  <div class="drawer-head">
+    <div style="display:flex;align-items:center;gap:6px;">
+      <button type="button" class="btn-ghost" id="drawer-prev" title="Previous scene (K)">Prev</button>
+      <button type="button" class="btn-ghost" id="drawer-next" title="Next scene (J)">Next</button>
+    </div>
+    <strong id="drawer-scene-id" style="font-family:var(--font-mono);font-size:12px;color:var(--text-muted);"></strong>
+    <button type="button" class="btn-ghost" id="drawer-close" aria-label="Close drawer">Close</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-foot">
+    <button type="button" id="drawer-move-up">Move Earlier</button>
+    <button type="button" id="drawer-move-down">Move Later</button>
+    <button type="button" class="btn-primary" id="drawer-approve">Approve Scene</button>
+  </div>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
+
+(function () {
+  const DATA = window.__STORYBOARD_DATA__;
+  const state = {
+    view: "board",
+    filter: "all",
+    globalBeat: 1,
+    showGuides: false,
+    selectedId: null,
+    drawerBeat: 1,
+    sceneBeatMap: {},
+    order: DATA.scenes.map((s) => s.id),
+    overrides: {},
+    dirty: {},
+    liveServer: false,
+  };
+
+  // Initialize overrides from embedded scene metadata
+  for (const sc of DATA.scenes) {
+    state.sceneBeatMap[sc.id] = Math.min(1, Math.max(0, sc.frames.length - 1));
+    state.dirty[sc.id] = new Set();
+    state.overrides[sc.id] = {
+      id: sc.id,
+      status: sc.status || "draft",
+      director_notes: sc.director_notes || "",
+      narration: sc.narration || "",
+      duration_frames: sc.duration_frames,
+      transition: sc.transition || "cut",
+      overlap_prev_frames: sc.overlap_prev_frames || 0,
+      fov_deg: sc.camera_fov,
+      focus_distance: sc.focus_distance,
+      aperture: sc.aperture,
+      warmth: sc.warmth,
+      film_grain: sc.film_grain,
+      vignette: sc.vignette,
+      bloom_intensity: sc.bloom_intensity,
+      look: sc.look || "",
+      film_stock: sc.film_stock || "none",
+      film_gauge: sc.film_gauge || "super35",
+      halation: sc.halation ?? 0,
+      grade_grain: sc.grade_grain ?? 0,
+      lut_path: sc.lut_path || "",
+      aspect_matte: sc.aspect_matte || "none",
+      j_cut_sec: sc.audio_transition?.j_cut_sec ?? 0,
+      l_cut_sec: sc.audio_transition?.l_cut_sec ?? 0,
+      filter_sweep: sc.audio_transition?.filter_sweep || "none",
+      reverse_reverb: Boolean(sc.audio_transition?.reverse_reverb),
+      tape_stop: Boolean(sc.audio_transition?.tape_stop),
+      auto_sfx: sc.audio_transition?.auto_sfx ?? true,
+    };
+  }
+
+  // Detect live storyboard_server.py
+  if (location.protocol.startsWith("http")) {
+    fetch("/api/health").then((r) => {
+      if (r.ok) {
+        state.liveServer = true;
+        document.getElementById("live-apply-btn").style.display = "inline-flex";
+      }
+    }).catch(() => {});
+  }
+
+  const byId = (id) => DATA.scenes.find((s) => s.id === id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("is-shown");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("is-shown"), 2200);
+  }
+
+  function safeSvg() {
+    const isPortrait = DATA.height > DATA.width;
+    const safeRect = isPortrait
+      ? `<rect x="8%" y="12%" width="84%" height="68%" fill="none" stroke="rgba(255,220,90,0.72)" stroke-width="1.2" stroke-dasharray="5 4"/>`
+      : `<rect x="6%" y="8%" width="88%" height="84%" fill="none" stroke="rgba(255,220,90,0.72)" stroke-width="1.2" stroke-dasharray="5 4"/>`;
+    return `<svg class="safe-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <line x1="33.33" y1="0" x2="33.33" y2="100" stroke="rgba(255,255,255,0.4)" stroke-width="0.4"/>
+      <line x1="66.66" y1="0" x2="66.66" y2="100" stroke="rgba(255,255,255,0.4)" stroke-width="0.4"/>
+      <line x1="0" y1="33.33" x2="100" y2="33.33" stroke="rgba(255,255,255,0.4)" stroke-width="0.4"/>
+      <line x1="0" y1="66.66" x2="100" y2="66.66" stroke="rgba(255,255,255,0.4)" stroke-width="0.4"/>
+      ${safeRect}
+    </svg>`;
+  }
+
+  function statusPill(st) {
+    const map = { approved: "Approved", revise: "Revise", cut: "Cut", draft: "Draft", review: "Review" };
+    const cls = st === "approved" ? "pill-approved" : st === "revise" ? "pill-revise" : st === "cut" ? "pill-cut" : "pill-draft";
+    return `<span class="pill ${cls}">${esc(map[st] || st)}</span>`;
+  }
+
+  function buildDirectionPayload() {
+    return {
+      version: 1,
+      film_title: DATA.title,
+      scene_order: state.order,
+      scenes: state.order.map((id) => {
+        const o = state.overrides[id];
+        const d = state.dirty[id] || new Set();
+        const out = {
+          id: o.id,
+          status: o.status,
+          director_notes: o.director_notes,
+          narration: o.narration,
+        };
+        // Only emit timing/optical overrides that the director explicitly modified
+        // so untouched animated interpolate()/spring() tracks are NEVER clobbered!
+        if (d.has("duration_frames")) out.duration_frames = Number(o.duration_frames);
+        if (d.has("transition")) out.transition = o.transition;
+        if (d.has("overlap_prev_frames")) out.overlap_prev_frames = Number(o.overlap_prev_frames);
+        if (d.has("fov_deg") && o.fov_deg != null) out.fov_deg = Number(o.fov_deg);
+        if (d.has("focus_distance") && o.focus_distance != null) out.focus_distance = Number(o.focus_distance);
+        if (d.has("aperture") && o.aperture != null) out.aperture = Number(o.aperture);
+        if (d.has("warmth") && o.warmth != null) out.warmth = Number(o.warmth);
+        if (d.has("film_grain") && o.film_grain != null) out.film_grain = Number(o.film_grain);
+        if (d.has("vignette") && o.vignette != null) out.vignette = Number(o.vignette);
+        if (d.has("bloom_intensity") && o.bloom_intensity != null) out.bloom_intensity = Number(o.bloom_intensity);
+        if (d.has("look")) out.look = o.look || "none";
+        if (d.has("film_stock")) out.film_stock = o.film_stock;
+        if (d.has("film_gauge")) out.film_gauge = o.film_gauge;
+        if (d.has("halation") && o.halation != null) out.halation = Number(o.halation);
+        if (d.has("grade_grain") && o.grade_grain != null) out.grade_grain = Number(o.grade_grain);
+        if (d.has("lut_path")) out.lut_path = o.lut_path;
+        if (d.has("aspect_matte")) out.aspect_matte = o.aspect_matte;
+        if (d.has("j_cut_sec") && o.j_cut_sec != null) out.j_cut_sec = Number(o.j_cut_sec);
+        if (d.has("l_cut_sec") && o.l_cut_sec != null) out.l_cut_sec = Number(o.l_cut_sec);
+        if (d.has("filter_sweep")) out.filter_sweep = o.filter_sweep;
+        if (d.has("reverse_reverb")) out.reverse_reverb = Boolean(o.reverse_reverb);
+        if (d.has("tape_stop")) out.tape_stop = Boolean(o.tape_stop);
+        if (d.has("auto_sfx")) out.auto_sfx = Boolean(o.auto_sfx);
+        return out;
+      }),
+    };
+  }
+
+  function renderHeaderAndSidebar() {
+    const aspect = DATA.height > DATA.width ? "9:16 Vertical" : "16:9 Widescreen";
+    document.getElementById("film-title").textContent = DATA.title || "Visual Storyboard";
+    document.getElementById("mobile-title").textContent = DATA.title || "Storyboard";
+    document.getElementById("sidebar-spec").textContent = `${DATA.width}x${DATA.height} · ${DATA.fps}fps`;
+    document.getElementById("film-meta").innerHTML = `
+      <span><code>${DATA.width}×${DATA.height}</code> (${aspect})</span>
+      <span><code>${DATA.fps} fps</code></span>
+      <span><code>${DATA.total_duration_sec.toFixed(1)}s</code> (${DATA.total_frames} frames)</span>
+      <span><code>${state.order.length}</code> scenes</span>
+      ${DATA.film_look ? `<span>Look: <code>${esc(DATA.film_look)}</code></span>` : ""}
+      <span>Preview rendered in <code>${DATA.preview_render_ms} ms</code></span>
+    `;
+
+    let approved = 0;
+    let activeTotal = 0;
+    for (const id of state.order) {
+      const st = state.overrides[id].status;
+      if (st !== "cut") activeTotal++;
+      if (st === "approved") approved++;
+    }
+    const pct = activeTotal > 0 ? Math.round((approved / activeTotal) * 100) : 0;
+    document.getElementById("approval-count").textContent = `${approved} / ${activeTotal}`;
+    document.getElementById("approval-fill").style.width = `${pct}%`;
+
+    const nav = document.getElementById("scene-nav");
+    nav.innerHTML = state.order.map((id, idx) => {
+      const sc = byId(id);
+      const ov = state.overrides[id];
+      const dotCls = ov.status === "approved" ? "dot-approved" : ov.status === "revise" ? "dot-revise" : ov.status === "cut" ? "dot-cut" : "dot-draft";
+      const sel = state.selectedId === id ? "is-selected" : "";
+      return `<button type="button" class="scene-nav-btn ${sel}" data-open="${esc(id)}">
+        <span class="scene-nav-num">${String(idx + 1).padStart(2, "0")}</span>
+        <span class="scene-nav-title">${esc(sc.title || sc.id)}</span>
+        <span class="status-dot ${dotCls}" title="${esc(ov.status)}"></span>
+      </button>`;
+    }).join("");
+
+    nav.querySelectorAll("[data-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openDrawer(btn.dataset.open);
+        document.getElementById("sidebar").classList.remove("is-open");
+      });
+    });
+  }
+
+  function renderMain() {
+    const mount = document.getElementById("storyboard-mount");
+    mount.classList.toggle("show-guides", state.showGuides);
+    const ordered = state.order.map((id, idx) => ({ sc: byId(id), ov: state.overrides[id], idx })).filter(({ ov }) => {
+      if (state.filter === "review") return ov.status !== "approved" && ov.status !== "cut";
+      if (state.filter === "revise") return ov.status === "revise";
+      return true;
+    });
+
+    if (ordered.length === 0) {
+      mount.innerHTML = `<p style="color:var(--text-muted);padding:32px 0;">No scenes match the current filter.</p>`;
+      return;
+    }
+
+    if (state.view === "board") {
+      const portraitCls = DATA.height > DATA.width ? "is-portrait" : "";
+      mount.innerHTML = `<div class="board-grid ${portraitCls}">${ordered.map(({ sc, ov, idx }) => {
+        const bIdx = Math.min(state.sceneBeatMap[sc.id] ?? state.globalBeat, sc.frames.length - 1);
+        const frame = sc.frames[bIdx] || sc.frames[0];
+        const cutCls = ov.status === "cut" ? "is-cut" : "";
+        const noteHtml = ov.director_notes && ov.director_notes.trim()
+          ? `<div class="scene-note-preview">Note: ${esc(ov.director_notes.trim())}</div>`
+          : "";
+        return `<article class="scene-card ${cutCls}">
+          <div class="card-meta-bar">
+            <span>S${String(idx + 1).padStart(2, "0")} · ${sc.start_sec.toFixed(1)}s${ov.look ? ` · ${esc(ov.look)}` : ""}</span>
+            <span>${ov.duration_frames}f · ${esc(ov.transition)}</span>
+          </div>
+          <div class="frame-stage">
+            <img src="${frame.data_uri}" alt="Scene ${idx + 1}: ${esc(sc.title || sc.id)}" loading="lazy" />
+            ${safeSvg()}
+          </div>
+          <div class="beat-strip">
+            ${sc.frames.map((fr, fi) => `<button type="button" class="beat-tab ${fi === bIdx ? "is-active" : ""}" data-scene="${esc(sc.id)}" data-beat-idx="${fi}">${esc(fr.label)}</button>`).join("")}
+          </div>
+          <div class="scene-body">
+            <div class="scene-title-row">
+              <h2 class="scene-title">${esc(sc.title || sc.id)}</h2>
+            </div>
+            <p class="scene-narration">${ov.speaker || sc.speaker ? `<strong>${esc(ov.speaker || sc.speaker)}:</strong> ` : ""}${esc(ov.narration || sc.camera_notes || "Visual beat")}</p>
+            ${noteHtml}
+            <div class="scene-footer">
+              ${statusPill(ov.status)}
+              <button type="button" data-open="${esc(sc.id)}">Direct</button>
+            </div>
+          </div>
+        </article>`;
+      }).join("")}</div>`;
+    } else {
+      mount.innerHTML = `<div class="seq-list">${ordered.map(({ sc, ov, idx }) => {
+        const cutCls = ov.status === "cut" ? "is-cut" : "";
+        const sfxText = sc.sfx_cues.length ? sc.sfx_cues.map((c) => `${c.kind} @ ${c.time_sec.toFixed(2)}s`).join(" · ") : "None";
+        return `<div class="seq-row ${cutCls}">
+          <div class="seq-thumbs">
+            ${sc.frames.map((fr) => `<img src="${fr.data_uri}" alt="${esc(sc.id)} ${esc(fr.label)}" loading="lazy" />`).join("")}
+          </div>
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:15px;">${String(idx + 1).padStart(2, "0")}. ${esc(sc.title || sc.id)}</strong>
+              ${sc.beat ? `<span class="pill pill-draft">${esc(sc.beat)}</span>` : ""}
+              ${statusPill(ov.status)}
+            </div>
+            <p class="scene-narration" style="margin-top:6px;">${sc.speaker ? `<strong>${esc(sc.speaker)}:</strong> ` : ""}${esc(ov.narration || "—")}</p>
+            <div class="seq-meta-line">${sc.start_sec.toFixed(2)}s · ${ov.duration_frames}f · ${esc(ov.transition)} · SFX: ${esc(sfxText)}</div>
+            ${ov.director_notes ? `<div class="scene-note-preview" style="margin-top:8px;">Director: ${esc(ov.director_notes)}</div>` : ""}
+          </div>
+          <div>
+            <button type="button" data-open="${esc(sc.id)}">Direct</button>
+          </div>
+        </div>`;
+      }).join("")}</div>`;
+    }
+
+    mount.querySelectorAll("[data-open]").forEach((btn) => {
+      btn.addEventListener("click", () => openDrawer(btn.dataset.open));
+    });
+    mount.querySelectorAll("[data-beat-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.sceneBeatMap[btn.dataset.scene] = Number(btn.dataset.beatIdx);
+        renderMain();
+      });
+    });
+  }
+
+  function openDrawer(id) {
+    state.selectedId = id;
+    state.drawerBeat = state.sceneBeatMap[id] ?? 1;
+    renderHeaderAndSidebar();
+    renderDrawer();
+    document.getElementById("drawer").classList.add("is-open");
+    document.getElementById("drawer-backdrop").classList.add("is-open");
+  }
+
+  function closeDrawer() {
+    state.selectedId = null;
+    document.getElementById("drawer").classList.remove("is-open");
+    document.getElementById("drawer-backdrop").classList.remove("is-open");
+    renderHeaderAndSidebar();
+  }
+
+  function renderDrawer() {
+    if (!state.selectedId) return;
+    const sc = byId(state.selectedId);
+    const ov = state.overrides[state.selectedId];
+    const bIdx = Math.min(state.drawerBeat, sc.frames.length - 1);
+    const frame = sc.frames[bIdx] || sc.frames[0];
+    document.getElementById("drawer-scene-id").textContent = `${sc.id} · f${frame.local_frame}`;
+
+    const cinemaControls = sc.has_cinema ? `
+      <div class="field-grid">
+        <div class="field">
+          <label for="d-fov">Camera FOV (deg)</label>
+          <input id="d-fov" type="number" step="1" min="15" max="110" value="${ov.fov_deg ?? 42}" />
+        </div>
+        <div class="field">
+          <label for="d-focus">Focus Distance</label>
+          <input id="d-focus" type="number" step="0.1" min="0.2" max="50" value="${ov.focus_distance ?? 4.0}" />
+        </div>
+        <div class="field">
+          <label for="d-ap">DoF Aperture (0–1)</label>
+          <input id="d-ap" type="number" step="0.05" min="0" max="1" value="${ov.aperture ?? 0.35}" />
+        </div>
+        <div class="field">
+          <label for="d-bloom">Bloom Intensity</label>
+          <input id="d-bloom" type="number" step="0.05" min="0" max="2" value="${ov.bloom_intensity ?? 0.28}" />
+        </div>
+        <div class="field">
+          <label for="d-warmth">Warmth (-1..1)</label>
+          <input id="d-warmth" type="number" step="0.05" min="-1" max="1" value="${ov.warmth ?? 0.08}" />
+        </div>
+        <div class="field">
+          <label for="d-grain">35mm Grain (0..0.2)</label>
+          <input id="d-grain" type="number" step="0.005" min="0" max="0.2" value="${ov.film_grain ?? 0.035}" />
+        </div>
+      </div>` : `<p style="margin:0;font-size:12.5px;color:var(--text-muted);">Pure 2D Vello vector scene (no 3D cinema rig attached).</p>`;
+
+    const safeHttpUrl = (u) => (typeof u === "string" && /^https?:\/\//i.test(u.trim())) ? u.trim() : null;
+    const sourcesHtml = sc.sources.length
+      ? sc.sources.map((src) => {
+          const href = safeHttpUrl(src.source_url);
+          const link = href ? ` (<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">source</a>)` : "";
+          return `<div><strong>${esc(src.title || src.asset)}</strong> — ${esc(src.license || "Verified")}${link}</div>`;
+        }).join("")
+      : "No external archive plates listed.";
+
+    const sfxHtml = sc.sfx_cues.length
+      ? sc.sfx_cues.map((c) => `<div>${c.time_sec.toFixed(2)}s · ${esc(c.kind)} (gain ${c.gain.toFixed(2)}, pan ${c.pan.toFixed(1)})</div>`).join("")
+      : "No Foley cues in this scene window.";
+
+    const looksList = Array.isArray(DATA.available_looks) && DATA.available_looks.length
+      ? DATA.available_looks
+      : [
+          { id: "agx_clean", name: "AgX Clean Cinema", summary: "" },
+          { id: "kodak_500t", name: "Kodak Vision3 500T + 2383", summary: "" },
+          { id: "barry_lyndon", name: "Barry Lyndon (5254 Candlelight)", summary: "" },
+          { id: "archival_16mm", name: "Archival 16mm Documentary", summary: "" },
+        ];
+    const transList = Array.isArray(DATA.available_transitions) && DATA.available_transitions.length
+      ? DATA.available_transitions
+      : [
+          { id: "cut", name: "Hard Cut", default_overlap_frames: 0 },
+          { id: "crossfade", name: "Perceptual Crossfade", default_overlap_frames: 18 },
+          { id: "luma_fade", name: "Luma Fade (Darks First)", default_overlap_frames: 22 },
+          { id: "whip_pan_left", name: "Whip Pan Left", default_overlap_frames: 12 },
+          { id: "film_burn", name: "Film Burn / Light Leak Flash", default_overlap_frames: 18 },
+        ];
+    const activeLookMeta = looksList.find((l) => l.id === ov.look);
+    const activeTransMeta = transList.find((t) => t.id === ov.transition);
+    const filmStocks = [
+      ["none", "None (Tone Mapper Only)"],
+      ["kodak_500t", "Kodak Vision3 500T -> 2383"],
+      ["kodak_250d", "Kodak Vision3 250D -> 2383"],
+      ["eastman_5254", "Eastman 5254 (1970s)"],
+      ["bw_pan_noir", "B&W Panchromatic Noir"],
+      ["bw_ortho", "B&W Orthochromatic"],
+      ["ektachrome_100", "Kodak Ektachrome E100"],
+      ["aerochrome_ir", "Kodak Aerochrome IR"],
+      ["two_strip", "Two-Strip Technicolor"],
+      ["faded_archival", "Faded Archival Print"],
+      ["bleach_bypass", "Bleach Bypass (Silver)"],
+      ["agfachrome", "Agfachrome Slide"],
+    ];
+    const filmGauges = [
+      ["super8", "Super 8 (4mm)"],
+      ["mm16", "16mm Documentary"],
+      ["super35", "Super 35 Cinema"],
+      ["mm65", "65mm Large Format"],
+    ];
+    const aspectMattes = [
+      ["none", "Full Frame"],
+      ["scope_239", "2.39:1 Cinemascope"],
+      ["widescreen_185", "1.85:1 Theatrical"],
+      ["academy_137", "1.37:1 Academy Archival"],
+      ["square_11", "1:1 Square"],
+    ];
+    const filterSweeps = [
+      ["none", "None"],
+      ["low_pass_open", "Low-Pass Open (Muffled -> Crisp)"],
+      ["low_pass_close", "Low-Pass Close (Crisp -> Muffled)"],
+      ["high_pass_open", "High-Pass Open (Airy -> Full Bass)"],
+      ["high_pass_close", "High-Pass Close (Full -> Airy)"],
+    ];
+
+    const gradeControls = `
+      <div class="field">
+        <label for="d-look">Cinema Look Preset (Vizvim Film + AgX/OpenDRT)</label>
+        <select id="d-look">
+          <option value="" ${!ov.look ? "selected" : ""}>Inherit Film / Custom</option>
+          ${looksList.map((l) => `<option value="${esc(l.id)}" ${ov.look === l.id ? "selected" : ""}>${esc(l.name)} (${esc(l.id)})</option>`).join("")}
+        </select>
+        ${activeLookMeta?.summary ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;">${esc(activeLookMeta.summary)}</div>` : ""}
+      </div>
+      <div class="field-grid">
+        <div class="field">
+          <label for="d-stock">Photochemical Stock</label>
+          <select id="d-stock">
+            ${filmStocks.map(([id, nm]) => `<option value="${id}" ${ov.film_stock === id ? "selected" : ""}>${nm}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="d-gauge">Film Gauge</label>
+          <select id="d-gauge">
+            ${filmGauges.map(([id, nm]) => `<option value="${id}" ${ov.film_gauge === id ? "selected" : ""}>${nm}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="d-halation">Red-Layer Halation (0–2)</label>
+          <input id="d-halation" type="number" step="0.1" min="0" max="2.5" value="${ov.halation ?? 0}" />
+        </div>
+        <div class="field">
+          <label for="d-ggrain">Dye-Cloud Grain (0–2)</label>
+          <input id="d-ggrain" type="number" step="0.1" min="0" max="2.5" value="${ov.grade_grain ?? 0}" />
+        </div>
+        <div class="field">
+          <label for="d-lut">3D .cube LUT Path / asset://</label>
+          <input id="d-lut" type="text" placeholder="asset://kodak2383.cube" value="${esc(ov.lut_path || "")}" />
+        </div>
+        <div class="field">
+          <label for="d-matte">Cinema Aspect Matte</label>
+          <select id="d-matte">
+            ${aspectMattes.map(([id, nm]) => `<option value="${id}" ${ov.aspect_matte === id ? "selected" : ""}>${nm}</option>`).join("")}
+          </select>
+        </div>
+      </div>`;
+
+    const audioTransControls = `
+      <div class="field-grid">
+        <div class="field">
+          <label for="d-overlap">Transition Overlap (frames)</label>
+          <input id="d-overlap" type="number" step="1" min="0" max="90" value="${ov.overlap_prev_frames ?? 0}" />
+        </div>
+        <div class="field">
+          <label for="d-sweep">Audio Filter Sweep</label>
+          <select id="d-sweep">
+            ${filterSweeps.map(([id, nm]) => `<option value="${id}" ${ov.filter_sweep === id ? "selected" : ""}>${nm}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="d-jcut">J-Cut Audio Lead (sec)</label>
+          <input id="d-jcut" type="number" step="0.1" min="0" max="4" value="${ov.j_cut_sec ?? 0}" />
+        </div>
+        <div class="field">
+          <label for="d-lcut">L-Cut Audio Lag (sec)</label>
+          <input id="d-lcut" type="number" step="0.1" min="0" max="4" value="${ov.l_cut_sec ?? 0}" />
+        </div>
+      </div>
+      <div class="status-row">
+        <button type="button" id="d-revrev" class="${ov.reverse_reverb ? "btn-active" : ""}">Reverse-Reverb Pre-Swell</button>
+        <button type="button" id="d-tapestop" class="${ov.tape_stop ? "btn-active" : ""}">Tape Stop Spin-Down</button>
+        <button type="button" id="d-autosfx" class="${ov.auto_sfx ? "btn-active" : ""}">Auto-Coupled Foley SFX</button>
+      </div>`;
+
+    const body = document.getElementById("drawer-body");
+    body.classList.toggle("show-guides", state.showGuides);
+    body.innerHTML = `
+      <div>
+        <div class="drawer-preview">
+          <img src="${frame.data_uri}" alt="${esc(sc.title || sc.id)}" />
+          ${safeSvg()}
+        </div>
+        <div class="beat-strip" style="padding:8px 0 0;">
+          ${sc.frames.map((fr, fi) => `<button type="button" class="beat-tab ${fi === bIdx ? "is-active" : ""}" data-dbeat="${fi}">${esc(fr.label)} (f${fr.local_frame})</button>`).join("")}
+        </div>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 4px;font-size:18px;">${esc(sc.title || sc.id)}</h2>
+        <div style="font-size:12.5px;color:var(--text-muted);">${esc(sc.camera_notes || "Direct framing, looks, transitions, and notes before final render.")}</div>
+      </div>
+
+      <div class="field">
+        <label>Sign-Off Status</label>
+        <div class="status-row">
+          ${["approved", "revise", "draft", "cut"].map((st) => `<button type="button" class="${ov.status === st ? "btn-active" : ""}" data-set-status="${st}">${st[0].toUpperCase() + st.slice(1)}</button>`).join("")}
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="d-notes">Director Notes (sent to Scene Choreographer / saved in IR)</label>
+        <textarea id="d-notes" placeholder="e.g. Push rack-focus earlier onto background portrait, switch to Kodak 500T, add 0.5s J-cut...">${esc(ov.director_notes)}</textarea>
+      </div>
+
+      <div class="field">
+        <label for="d-narration">Spoken Narration ${sc.speaker ? `(${esc(sc.speaker)})` : ""}</label>
+        <textarea id="d-narration" style="min-height:60px;">${esc(ov.narration)}</textarea>
+      </div>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="d-dur">Duration (frames @ ${DATA.fps}fps)</label>
+          <input id="d-dur" type="number" min="6" max="3600" value="${ov.duration_frames}" />
+        </div>
+        <div class="field">
+          <label for="d-trans">GPU Video Transition In</label>
+          <select id="d-trans">
+            ${transList.map((tr) => `<option value="${esc(tr.id)}" ${ov.transition === tr.id ? "selected" : ""}>${esc(tr.name)} (${esc(tr.id)})</option>`).join("")}
+          </select>
+          ${activeTransMeta?.auto_sfx ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Auto-SFX: ${esc(activeTransMeta.auto_sfx)}</div>` : ""}
+        </div>
+      </div>
+
+      ${audioTransControls}
+      ${gradeControls}
+      ${cinemaControls}
+
+      <div class="field">
+        <label>Synced Physical Foley &amp; SFX</label>
+        <div class="cue-list">${sfxHtml}</div>
+      </div>
+
+      <div class="field">
+        <label>Verified Archive Sources</label>
+        <div class="cue-list" style="font-family:var(--font-sans);">${sourcesHtml}</div>
+      </div>
+    `;
+
+    body.querySelectorAll("[data-dbeat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.drawerBeat = Number(btn.dataset.dbeat);
+        state.sceneBeatMap[sc.id] = state.drawerBeat;
+        renderDrawer();
+        renderMain();
+      });
+    });
+    body.querySelectorAll("[data-set-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ov.status = btn.dataset.setStatus;
+        renderHeaderAndSidebar();
+        renderMain();
+        renderDrawer();
+      });
+    });
+
+    const bindVal = (sel, key, isNum) => {
+      const el = document.getElementById(sel);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        if (isNum) {
+          if (el.value.trim() === "") return;
+          const num = Number(el.value);
+          if (!Number.isFinite(num)) return;
+          ov[key] = num;
+        } else {
+          ov[key] = el.value;
+        }
+        state.dirty[sc.id].add(key);
+        renderMain();
+      });
+    };
+    bindVal("d-notes", "director_notes", false);
+    bindVal("d-narration", "narration", false);
+    bindVal("d-dur", "duration_frames", true);
+    bindVal("d-overlap", "overlap_prev_frames", true);
+    bindVal("d-fov", "fov_deg", true);
+    bindVal("d-focus", "focus_distance", true);
+    bindVal("d-ap", "aperture", true);
+    bindVal("d-bloom", "bloom_intensity", true);
+    bindVal("d-warmth", "warmth", true);
+    bindVal("d-grain", "film_grain", true);
+    bindVal("d-stock", "film_stock", false);
+    bindVal("d-gauge", "film_gauge", false);
+    bindVal("d-halation", "halation", true);
+    bindVal("d-ggrain", "grade_grain", true);
+    bindVal("d-lut", "lut_path", false);
+    bindVal("d-matte", "aspect_matte", false);
+    bindVal("d-jcut", "j_cut_sec", true);
+    bindVal("d-lcut", "l_cut_sec", true);
+    bindVal("d-sweep", "filter_sweep", false);
+
+    const lookEl = document.getElementById("d-look");
+    if (lookEl) {
+      lookEl.addEventListener("change", () => {
+        ov.look = lookEl.value;
+        state.dirty[sc.id].add("look");
+        renderMain();
+        renderDrawer();
+      });
+    }
+    const transEl = document.getElementById("d-trans");
+    if (transEl) {
+      transEl.addEventListener("change", () => {
+        ov.transition = transEl.value;
+        state.dirty[sc.id].add("transition");
+        const meta = transList.find((t) => t.id === ov.transition);
+        if (meta && meta.default_overlap_frames != null && (ov.overlap_prev_frames === 0 || ov.transition === "cut")) {
+          ov.overlap_prev_frames = meta.default_overlap_frames;
+          state.dirty[sc.id].add("overlap_prev_frames");
+        }
+        renderMain();
+        renderDrawer();
+      });
+    }
+    const bindToggle = (id, key) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.addEventListener("click", () => {
+        ov[key] = !ov[key];
+        state.dirty[sc.id].add(key);
+        renderDrawer();
+      });
+    };
+    bindToggle("d-revrev", "reverse_reverb");
+    bindToggle("d-tapestop", "tape_stop");
+    bindToggle("d-autosfx", "auto_sfx");
+  }
+
+  function stepDrawer(delta) {
+    if (!state.selectedId) return;
+    const idx = state.order.indexOf(state.selectedId);
+    const next = (idx + delta + state.order.length) % state.order.length;
+    openDrawer(state.order[next]);
+  }
+
+  function moveScene(delta) {
+    if (!state.selectedId) return;
+    const idx = state.order.indexOf(state.selectedId);
+    const target = idx + delta;
+    if (target < 0 || target >= state.order.length) return;
+    const copy = [...state.order];
+    [copy[idx], copy[target]] = [copy[target], copy[idx]];
+    state.order = copy;
+    renderHeaderAndSidebar();
+    renderMain();
+    showToast("Scene order updated");
+  }
+
+  function toggleTheme() {
+    const html = document.documentElement;
+    const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    html.setAttribute("data-theme", next);
+    const label = next === "dark" ? "Light" : "Dark";
+    document.getElementById("theme-toggle").textContent = label;
+    document.getElementById("mobile-theme-btn").textContent = label;
+  }
+
+  document.getElementById("theme-toggle").addEventListener("click", toggleTheme);
+  document.getElementById("mobile-theme-btn").addEventListener("click", toggleTheme);
+  document.getElementById("mobile-menu-btn").addEventListener("click", () => {
+    const sb = document.getElementById("sidebar");
+    const open = sb.classList.toggle("is-open");
+    document.getElementById("sidebar-close-btn").style.display = open ? "inline-flex" : "none";
+  });
+  document.getElementById("sidebar-close-btn").addEventListener("click", () => {
+    document.getElementById("sidebar").classList.remove("is-open");
+    document.getElementById("sidebar-close-btn").style.display = "none";
+  });
+
+  document.getElementById("view-board-btn").addEventListener("click", () => {
+    state.view = "board";
+    document.getElementById("view-board-btn").classList.add("is-active");
+    document.getElementById("view-seq-btn").classList.remove("is-active");
+    renderMain();
+  });
+  document.getElementById("view-seq-btn").addEventListener("click", () => {
+    state.view = "sequence";
+    document.getElementById("view-seq-btn").classList.add("is-active");
+    document.getElementById("view-board-btn").classList.remove("is-active");
+    renderMain();
+  });
+
+  document.querySelectorAll(".filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.filter = btn.dataset.filter;
+      document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("is-active"));
+      btn.classList.add("is-active");
+      renderMain();
+    });
+  });
+
+  document.querySelectorAll(".beat-global-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.globalBeat = Number(btn.dataset.beat);
+      for (const id of state.order) state.sceneBeatMap[id] = state.globalBeat;
+      document.querySelectorAll(".beat-global-btn").forEach((b) => b.classList.remove("is-active"));
+      btn.classList.add("is-active");
+      renderMain();
+    });
+  });
+
+  document.getElementById("guides-toggle").addEventListener("click", (e) => {
+    state.showGuides = !state.showGuides;
+    e.currentTarget.classList.toggle("btn-active", state.showGuides);
+    renderMain();
+    renderDrawer();
+  });
+
+  document.getElementById("drawer-close").addEventListener("click", closeDrawer);
+  document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
+  document.getElementById("drawer-prev").addEventListener("click", () => stepDrawer(-1));
+  document.getElementById("drawer-next").addEventListener("click", () => stepDrawer(1));
+  document.getElementById("drawer-move-up").addEventListener("click", () => moveScene(-1));
+  document.getElementById("drawer-move-down").addEventListener("click", () => moveScene(1));
+  document.getElementById("drawer-approve").addEventListener("click", () => {
+    if (!state.selectedId) return;
+    state.overrides[state.selectedId].status = "approved";
+    renderHeaderAndSidebar();
+    renderMain();
+    renderDrawer();
+    showToast("Scene approved");
+  });
+
+  document.getElementById("export-dir-btn").addEventListener("click", () => {
+    const payload = JSON.stringify(buildDirectionPayload(), null, 2);
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "direction.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("Exported direction.json");
+  });
+
+  document.getElementById("copy-brief-btn").addEventListener("click", () => {
+    const lines = [`# Storyboard Direction Brief — ${DATA.title}`, ""];
+    state.order.forEach((id, idx) => {
+      const ov = state.overrides[id];
+      lines.push(`## ${idx + 1}. ${id} [${ov.status.toUpperCase()}] (${ov.duration_frames}f, ${ov.transition}${ov.overlap_prev_frames ? `/${ov.overlap_prev_frames}f` : ""}${ov.look ? `, look=${ov.look}` : ""})`);
+      if (ov.narration) lines.push(`- Narration: ${ov.narration}`);
+      if (ov.director_notes) lines.push(`- Director Notes: ${ov.director_notes}`);
+      if (ov.j_cut_sec || ov.l_cut_sec || ov.filter_sweep !== "none" || ov.reverse_reverb || ov.tape_stop) {
+        lines.push(`- Audio Transition: j_cut=${ov.j_cut_sec}s, l_cut=${ov.l_cut_sec}s, sweep=${ov.filter_sweep}, reverse_reverb=${ov.reverse_reverb}, tape_stop=${ov.tape_stop}`);
+      }
+      if (ov.fov_deg != null) lines.push(`- Optics: FOV=${ov.fov_deg}°, focus=${ov.focus_distance}, aperture=${ov.aperture}, warmth=${ov.warmth}, grain=${ov.film_grain}`);
+      lines.push("");
+    });
+    navigator.clipboard.writeText(lines.join("\n")).then(() => showToast("Copied agent direction brief")).catch(() => showToast("Clipboard blocked; use Export direction.json"));
+  });
+
+  document.getElementById("live-apply-btn").addEventListener("click", async () => {
+    showToast("Applying direction & re-rendering preview...");
+    try {
+      const res = await fetch("/api/apply-direction", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildDirectionPayload()),
+      });
+      if (res.ok) {
+        showToast("Updated! Reloading storyboard...");
+        setTimeout(() => location.reload(), 400);
+      } else {
+        showToast("Live apply failed: " + (await res.text()));
+      }
+    } catch (e) {
+      showToast("Live server unreachable");
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+    if (e.key === "Escape") {
+      closeDrawer();
+      document.getElementById("sidebar").classList.remove("is-open");
+      document.getElementById("sidebar-close-btn").style.display = "none";
+    }
+    if (e.key === "j" || e.key === "ArrowRight") stepDrawer(1);
+    if (e.key === "k" || e.key === "ArrowLeft") stepDrawer(-1);
+  });
+
+  renderHeaderAndSidebar();
+  renderMain();
+})();
+</script>
+</body>
+</html>

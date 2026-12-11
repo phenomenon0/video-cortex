@@ -1,30 +1,39 @@
 pub mod anim;
+pub mod assets;
 pub mod audio;
 pub mod backdrop;
+pub mod catalog;
+pub mod cinema3d;
+pub mod cinema_gpu;
 pub mod cowrie_bundle;
 pub mod diagram;
 pub mod expr;
 pub mod fonts;
 pub mod gpu;
+pub mod grade;
 pub mod ir;
 pub mod layout;
+pub mod mcp;
 pub mod output;
 pub mod render;
+pub mod storyboard;
 pub mod svg_path;
 pub mod timeline;
 pub mod viz;
 
-use crate::audio::mix_audio_map;
+use crate::assets::AssetLibrary;
+use crate::audio::{AudioMapSpec, coupled_transition_audio, mix_audio_map_with_assets};
 use crate::cowrie_bundle::{
     BUNDLE_KIND_FILM, BUNDLE_KIND_SCENE, BundleTrust, CompiledBundle, SceneCache, SceneCacheMeta,
     compile_json_to_cowrie, compute_scene_cid, load_cowrie_bundle, write_cowrie_bundle,
 };
 use crate::fonts::FontLibrary;
-use crate::gpu::HeadlessGpu;
+use crate::gpu::{CinemaSliceSubmission, HeadlessGpu};
+use crate::grade::CinemaGradeConfig;
 use crate::ir::SceneIr;
 use crate::output::{FfmpegPipe, VideoEncoder, concat_mp4_segments, write_png_rgba};
-use crate::render::append_frame_scene;
-use crate::timeline::{CompiledFilmTimeline, FilmIr, StaticBackdropCache};
+use crate::render::append_frame_scene_with_assets;
+use crate::timeline::{CompiledFilmTimeline, FilmIr, StaticBackdropCache, TransitionKind};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -93,6 +102,7 @@ pub enum LoadedInput {
         cid_hex: Option<String>,
         trust: Option<BundleTrust>,
         assets: BTreeMap<String, Vec<u8>>,
+        base_dir: Option<PathBuf>,
     },
     Film {
         ir: FilmIr,
@@ -100,7 +110,30 @@ pub enum LoadedInput {
         cid_hex: Option<String>,
         trust: Option<BundleTrust>,
         assets: BTreeMap<String, Vec<u8>>,
+        base_dir: Option<PathBuf>,
     },
+}
+
+impl LoadedInput {
+    pub fn build_asset_library(&self) -> AssetLibrary {
+        match self {
+            LoadedInput::Scene {
+                trust,
+                assets,
+                base_dir,
+                ..
+            }
+            | LoadedInput::Film {
+                trust,
+                assets,
+                base_dir,
+                ..
+            } => {
+                let allow_fs = trust.is_none_or(|t| !t.is_tainted());
+                AssetLibrary::new(assets.clone(), base_dir.clone(), allow_fs)
+            }
+        }
+    }
 }
 
 pub fn load_scene_ir(path: &Path) -> Result<SceneIr> {
@@ -140,6 +173,7 @@ pub fn load_input_ir(path: &Path) -> Result<LoadedInput> {
         (val, None, None, BTreeMap::new(), None)
     };
 
+    let base_dir = path.parent().map(|p| p.to_path_buf());
     let is_film = explicit_kind.as_deref() == Some(BUNDLE_KIND_FILM)
         || (explicit_kind.is_none() && val.get("scenes").and_then(|v| v.as_array()).is_some());
 
@@ -155,6 +189,7 @@ pub fn load_input_ir(path: &Path) -> Result<LoadedInput> {
             cid_hex,
             trust,
             assets,
+            base_dir,
         })
     } else {
         let ir: SceneIr = serde_json::from_value(val.clone())
@@ -171,6 +206,7 @@ pub fn load_input_ir(path: &Path) -> Result<LoadedInput> {
             cid_hex,
             trust,
             assets,
+            base_dir,
         })
     }
 }
@@ -204,6 +240,7 @@ pub fn compile_ir_file_to_cowrie(
 
 /// Dispatch rendering for either a single `SceneIr` or multi-scene `FilmIr`.
 pub fn render_input(input: &LoadedInput, cfg: &RenderConfig) -> Result<RenderReport> {
+    let mut asset_lib = input.build_asset_library();
     match input {
         LoadedInput::Scene {
             ir,
@@ -211,7 +248,7 @@ pub fn render_input(input: &LoadedInput, cfg: &RenderConfig) -> Result<RenderRep
             cid_hex,
             ..
         } => {
-            let mut report = render_scene_internal(ir, Some(raw_json), cfg)?;
+            let mut report = render_scene_internal(ir, Some(raw_json), &mut asset_lib, cfg)?;
             if report.bundle_cid.is_none() {
                 report.bundle_cid = cid_hex.clone();
             }
@@ -221,9 +258,11 @@ pub fn render_input(input: &LoadedInput, cfg: &RenderConfig) -> Result<RenderRep
             ir,
             raw_json,
             cid_hex,
+            base_dir,
             ..
         } => {
-            let mut report = render_film_internal(ir, raw_json, cfg)?;
+            let mut report =
+                render_film_internal(ir, raw_json, &mut asset_lib, base_dir.as_deref(), cfg)?;
             if report.bundle_cid.is_none() {
                 report.bundle_cid = cid_hex.clone();
             }
@@ -234,7 +273,8 @@ pub fn render_input(input: &LoadedInput, cfg: &RenderConfig) -> Result<RenderRep
 
 /// Execute headless GPU rendering of `scene_ir` to MP4 (NVENC/x264) and/or PNG stills.
 pub fn render_scene(scene_ir: &SceneIr, cfg: &RenderConfig) -> Result<RenderReport> {
-    render_scene_internal(scene_ir, None, cfg)
+    let mut asset_lib = AssetLibrary::default();
+    render_scene_internal(scene_ir, None, &mut asset_lib, cfg)
 }
 
 fn encoder_tag(cfg: &RenderConfig) -> String {
@@ -248,6 +288,7 @@ fn encoder_tag(cfg: &RenderConfig) -> String {
 fn render_scene_internal(
     scene_ir: &SceneIr,
     raw_json_opt: Option<&serde_json::Value>,
+    assets: &mut AssetLibrary,
     cfg: &RenderConfig,
 ) -> Result<RenderReport> {
     if cfg.out_mp4.is_none() && cfg.png_dir.is_none() {
@@ -380,9 +421,10 @@ fn render_scene_internal(
     for (i, &frame_idx) in frames_to_render.iter().enumerate() {
         let slot = i % 2;
         scene.reset();
-        let base_color = append_frame_scene(
+        let base_color = append_frame_scene_with_assets(
             scene_ir,
             &mut fonts,
+            Some(assets),
             frame_idx,
             &mut scene,
             Some("main_scene"),
@@ -390,7 +432,24 @@ fn render_scene_internal(
             1.0,
             None,
         )?;
-        gpu.submit_frame(slot, &scene, base_color)?;
+        let scene_has_grade = scene_ir.grade.as_ref().is_some_and(|g| g.is_active());
+        if scene_ir.cinema.is_some() || scene_has_grade {
+            let sub = CinemaSliceSubmission {
+                vello_scene: &scene,
+                base_color,
+                cinema: scene_ir.cinema.as_ref(),
+                grade: scene_ir.grade.as_ref(),
+                local_frame: frame_idx,
+                fps: fps as f64,
+                slice_alpha: 1.0,
+                clip_x_norm: None,
+                transition: TransitionKind::Cut,
+                transition_progress: 0.0,
+            };
+            gpu.submit_cinema_slices(slot, &[sub], assets)?;
+        } else {
+            gpu.submit_frame(slot, &scene, base_color)?;
+        }
 
         if let Some((pslot, pframe)) = prev_slot {
             gpu.readback_frame(pslot, &mut rgba_buf)?;
@@ -457,11 +516,27 @@ fn render_scene_internal(
     })
 }
 
+fn resolve_rel_path(raw: &str, base_dir: Option<&Path>) -> String {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        return raw.to_string();
+    }
+    if let Some(base) = base_dir {
+        let joined = base.join(p);
+        if joined.exists() {
+            return joined.to_string_lossy().into_owned();
+        }
+    }
+    raw.to_string()
+}
+
 /// Render a multi-scene `FilmIr` with `fframes`-style overlaps/transitions, static GPU backdrop
 /// caching, native Rust 48 kHz audio mixing, and canonical Cowrie CID caching.
 fn render_film_internal(
     film: &FilmIr,
     raw_json: &serde_json::Value,
+    assets: &mut AssetLibrary,
+    base_dir: Option<&Path>,
     cfg: &RenderConfig,
 ) -> Result<RenderReport> {
     if cfg.out_mp4.is_none() && cfg.png_dir.is_none() {
@@ -475,28 +550,7 @@ fn render_film_internal(
     let fps = compiled.fps;
     let duration = compiled.total_frames;
 
-    // Resolve audio: explicit CLI --audio > film.audio_path > built-in Rust AudioMapSpec synthesis!
-    let mut temp_audio_wav: Option<PathBuf> = None;
-    let mut audio_mixed_db: Option<(f64, f64)> = None;
-    let resolved_audio: Option<PathBuf> = if let Some(ap) = &cfg.audio_path {
-        Some(ap.clone())
-    } else if let Some(ap) = &film.audio_path {
-        Some(PathBuf::from(ap))
-    } else if let Some(amap) = &film.audio_map {
-        let wav_path = cfg
-            .out_mp4
-            .as_ref()
-            .map(|p| p.with_extension("mixed_audio.wav"))
-            .unwrap_or_else(|| PathBuf::from("/var/tmp/vello-motion-target/film_audio_mix.wav"));
-        let stats = mix_audio_map(amap, &wav_path)?;
-        audio_mixed_db = Some((stats.mean_db, stats.peak_db));
-        temp_audio_wav = Some(wav_path.clone());
-        Some(wav_path)
-    } else {
-        None
-    };
-
-    // Canonical Cowrie full-film CID check when --cache-dir is set
+    // Canonical Cowrie full-film CID check BEFORE audio mixing when --cache-dir is set
     let film_cid = if cfg.cache_dir.is_some() {
         let fp = BTreeMap::new();
         Some(compute_scene_cid(raw_json, width, height, fps, &encoder_tag(cfg), &fp)?)
@@ -515,9 +569,6 @@ fn render_film_internal(
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::copy(&hit_mp4, out_mp4)?;
-            if let Some(tmp) = temp_audio_wav {
-                let _ = std::fs::remove_file(tmp);
-            }
             let elapsed = total_start.elapsed();
             return Ok(RenderReport {
                 adapter_name: "Cowrie SceneCache (instant hit)".to_string(),
@@ -532,13 +583,86 @@ fn render_film_internal(
                 scene_cache_hits: film.scenes.len(),
                 scene_cache_misses: 0,
                 bundle_cid: Some(cid.clone()),
-                audio_mixed_db,
+                audio_mixed_db: None,
                 init_time: Duration::ZERO,
                 render_time: elapsed,
                 total_time: elapsed,
             });
         }
     }
+
+    // Resolve audio: explicit CLI --audio > film.audio_path > built-in Rust AudioMapSpec synthesis (via AssetLibrary!)
+    let mut temp_audio_wav: Option<PathBuf> = None;
+    let mut audio_mixed_db: Option<(f64, f64)> = None;
+    let resolved_audio: Option<PathBuf> = if let Some(ap) = &cfg.audio_path {
+        Some(ap.clone())
+    } else if let Some(ap) = &film.audio_path {
+        Some(PathBuf::from(resolve_rel_path(ap, base_dir)))
+    } else if film.audio_map.is_some()
+        || film.scenes.iter().any(|s| s.audio_transition.is_some())
+    {
+        let mut resolved_map = film.audio_map.clone().unwrap_or_else(AudioMapSpec::default);
+        if resolved_map.duration_sec <= 0.0 {
+            resolved_map.duration_sec = compiled.total_duration_sec();
+        }
+        // Compile per-scene editorial J/L-cut shifts, filter sweeps, reverse-reverb, tape stop & coupled SFX
+        let fps_f = fps.max(1) as f64;
+        for (idx, span) in compiled.spans().iter().enumerate() {
+            if idx == 0 {
+                continue;
+            }
+            let entry = &film.scenes[span.scene_index];
+            let cut_sec = (span.start_frame as f64) / fps_f;
+            let overlap_sec = (span.overlap_prev_frames as f64) / fps_f;
+
+            // Editorial J-cut: shift voice tracks starting near this scene boundary earlier by `j_cut_sec`
+            if let Some(atr) = &entry.audio_transition {
+                if atr.j_cut_sec > 1e-4 {
+                    for vt in &mut resolved_map.voice_tracks {
+                        if (vt.start_sec - cut_sec).abs() <= 0.35 {
+                            vt.start_sec = (vt.start_sec - atr.j_cut_sec).max(0.0);
+                        }
+                    }
+                }
+                if atr.l_cut_sec > 1e-4 {
+                    // Gently extend outgoing music stem fade-out over the L-cut window
+                    for ms in &mut resolved_map.music_stems {
+                        if let Some(dur) = ms.duration_sec
+                            && ((ms.start_sec + dur) - cut_sec).abs() <= 0.35
+                        {
+                            ms.duration_sec = Some(dur + atr.l_cut_sec);
+                            if ms.fade_out_sec < atr.l_cut_sec {
+                                ms.fade_out_sec = atr.l_cut_sec;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let (auto_sfx, dsp_cue) = coupled_transition_audio(
+                entry.transition,
+                cut_sec + overlap_sec * 0.5,
+                overlap_sec,
+                entry.audio_transition.as_ref(),
+                resolved_map.auto_transition_sfx,
+            );
+            resolved_map.sfx.extend(auto_sfx);
+            if let Some(cue) = dsp_cue {
+                resolved_map.audio_transitions.push(cue);
+            }
+        }
+        let wav_path = cfg
+            .out_mp4
+            .as_ref()
+            .map(|p| p.with_extension("mixed_audio.wav"))
+            .unwrap_or_else(|| PathBuf::from("/var/tmp/vello-motion-target/film_audio_mix.wav"));
+        let stats = mix_audio_map_with_assets(&resolved_map, Some(assets), &wav_path)?;
+        audio_mixed_db = Some((stats.mean_db, stats.peak_db));
+        temp_audio_wav = Some(wav_path.clone());
+        Some(wav_path)
+    } else {
+        None
+    };
 
     let mut png_set: HashSet<u32> = HashSet::new();
     let frames_to_render: Vec<u32> = if cfg.out_mp4.is_some() {
@@ -602,6 +726,7 @@ fn render_film_internal(
     let render_start = Instant::now();
 
     let mut scene = Scene::new();
+    let mut slice_scenes: [Scene; 2] = [Scene::new(), Scene::new()];
     let frame_bytes = (width as usize) * (height as usize) * 4;
     let mut rgba_buf = vec![0u8; frame_bytes];
     let mut pngs_written = 0usize;
@@ -610,26 +735,83 @@ fn render_film_internal(
 
     for (i, &global_frame) in frames_to_render.iter().enumerate() {
         let slot = i % 2;
-        scene.reset();
         let active = compiled.active_scenes_at(global_frame);
-        let mut base_color = Color::from_rgba8(11, 16, 27, 255);
-        for (s_i, slice) in active.iter().enumerate() {
-            let entry = &film.scenes[slice.scene_index];
-            let bc = append_frame_scene(
-                &entry.scene,
-                &mut fonts,
-                slice.local_frame,
-                &mut scene,
-                Some(&entry.id),
-                Some(&mut backdrop_cache),
-                slice.alpha,
-                slice.clip_x_norm,
-            )?;
-            if s_i == 0 {
-                base_color = bc;
+        let film_has_grade = film.grade.as_ref().is_some_and(|g| g.is_active());
+        let needs_gpu_pipeline = film_has_grade
+            || active.iter().any(|s| {
+                let sc = &film.scenes[s.scene_index].scene;
+                sc.cinema.is_some()
+                    || sc.grade.as_ref().is_some_and(|g| g.is_active())
+                    || s.transition.requires_gpu_shader()
+            });
+
+        if needs_gpu_pipeline {
+            let mut base_colors = [Color::from_rgba8(11, 16, 27, 255); 2];
+            let mut merged_grades: [Option<CinemaGradeConfig>; 2] = [None, None];
+            let count = active.len().min(2);
+            for s_i in 0..count {
+                let slice = &active[s_i];
+                let entry = &film.scenes[slice.scene_index];
+                slice_scenes[s_i].reset();
+                // Cinema compositor applies transitions & Post-FX/Grade, so keep Vello slice at full alpha
+                base_colors[s_i] = append_frame_scene_with_assets(
+                    &entry.scene,
+                    &mut fonts,
+                    Some(assets),
+                    slice.local_frame,
+                    &mut slice_scenes[s_i],
+                    Some(&entry.id),
+                    Some(&mut backdrop_cache),
+                    1.0,
+                    None,
+                )?;
+                merged_grades[s_i] = match (&film.grade, &entry.scene.grade) {
+                    (Some(fg), Some(sg)) => Some(fg.merged_with(sg)),
+                    (Some(fg), None) => Some(fg.clone()),
+                    (None, Some(sg)) => Some(sg.clone()),
+                    (None, None) => None,
+                };
             }
+            let mut subs = Vec::with_capacity(count);
+            for s_i in 0..count {
+                let slice = &active[s_i];
+                let entry = &film.scenes[slice.scene_index];
+                subs.push(CinemaSliceSubmission {
+                    vello_scene: &slice_scenes[s_i],
+                    base_color: base_colors[s_i],
+                    cinema: entry.scene.cinema.as_ref(),
+                    grade: merged_grades[s_i].as_ref(),
+                    local_frame: slice.local_frame,
+                    fps: fps as f64,
+                    slice_alpha: slice.alpha,
+                    clip_x_norm: slice.clip_x_norm,
+                    transition: slice.transition,
+                    transition_progress: slice.transition_progress,
+                });
+            }
+            gpu.submit_cinema_slices(slot, &subs, assets)?;
+        } else {
+            scene.reset();
+            let mut base_color = Color::from_rgba8(11, 16, 27, 255);
+            for (s_i, slice) in active.iter().enumerate() {
+                let entry = &film.scenes[slice.scene_index];
+                let bc = append_frame_scene_with_assets(
+                    &entry.scene,
+                    &mut fonts,
+                    Some(assets),
+                    slice.local_frame,
+                    &mut scene,
+                    Some(&entry.id),
+                    Some(&mut backdrop_cache),
+                    slice.alpha,
+                    slice.clip_x_norm,
+                )?;
+                if s_i == 0 {
+                    base_color = bc;
+                }
+            }
+            gpu.submit_frame(slot, &scene, base_color)?;
         }
-        gpu.submit_frame(slot, &scene, base_color)?;
 
         if let Some((pslot, pframe)) = prev_slot {
             gpu.readback_frame(pslot, &mut rgba_buf)?;

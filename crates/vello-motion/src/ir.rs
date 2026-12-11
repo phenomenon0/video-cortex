@@ -97,6 +97,44 @@ fn default_subdivisions() -> u32 {
     2
 }
 
+/// Verified archival media attribution carried in scene metadata & Cowrie provenance.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ArchiveCredit {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub asset: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub creator: String,
+}
+
+/// Director & storyboard metadata attached to a `SceneIr` for early preview & direction.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SceneMeta {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub beat: String,
+    #[serde(default)]
+    pub narration: String,
+    #[serde(default)]
+    pub speaker: Option<String>,
+    #[serde(default)]
+    pub camera_notes: String,
+    #[serde(default)]
+    pub director_notes: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub preview_frames: Vec<u32>,
+    #[serde(default)]
+    pub sources: Vec<ArchiveCredit>,
+}
+
 /// Top-level declarative JSON Scene IR consumed by `vello-motion`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneIr {
@@ -106,10 +144,20 @@ pub struct SceneIr {
     /// Optional explicit font aliases mapping family/weight keys to `.ttf`/`.otf` paths.
     #[serde(default)]
     pub fonts: HashMap<String, String>,
+    /// Optional storyboard & archival director metadata.
+    #[serde(default)]
+    pub meta: Option<SceneMeta>,
+    /// Optional 2.5D/3D PBR cinema rig + optical post-FX pass rendered behind 2D Vello nodes.
+    #[serde(default)]
+    pub cinema: Option<crate::cinema3d::CinemaConfig>,
+    /// Optional Cinema Grade / Vizvim Film Stock / AgX / `.cube` LUT applied to 2D or 3D scenes.
+    #[serde(default)]
+    pub grade: Option<crate::grade::CinemaGradeConfig>,
     /// Procedural vector backdrops rendered bottom-to-top behind the layout tree.
     #[serde(default)]
     pub backdrops: Vec<Backdrop>,
     /// Root scene nodes laid out on the canvas via Taffy Flexbox.
+    #[serde(default)]
     pub nodes: Vec<Node>,
 }
 
@@ -764,6 +812,51 @@ pub enum NodeKind {
     Diagram(crate::diagram::DiagramGraphSpec),
     /// Standalone port-attached vector connector between two named layout nodes.
     Connector(crate::diagram::ConnectorSpec),
+    /// Raster archival photograph, cutout sprite, or Polaroid plate (`asset://`, `procedural://`, or path).
+    Image {
+        src: String,
+        #[serde(default)]
+        fit: ImageFit,
+        #[serde(default)]
+        border_radius: f64,
+        #[serde(default)]
+        stroke: Option<ColorTrack>,
+        #[serde(default)]
+        stroke_width: f64,
+        #[serde(default)]
+        shadow: Option<DropShadow>,
+        /// Normalized horizontal focal point `[0..1]` for Ken Burns pan/zoom.
+        #[serde(default = "default_half")]
+        crop_x: AnimValue,
+        /// Normalized vertical focal point `[0..1]` for Ken Burns pan/zoom.
+        #[serde(default = "default_half")]
+        crop_y: AnimValue,
+        /// Ken Burns zoom multiplier inside frame (`1.0` = default).
+        #[serde(default = "default_one")]
+        zoom: AnimValue,
+        /// Render inside a cream archival Polaroid mat with bottom caption margin.
+        #[serde(default)]
+        polaroid: bool,
+        #[serde(default)]
+        caption: Option<String>,
+        /// Archival sepia grade amount `[0..1]`.
+        #[serde(default = "default_zero")]
+        sepia: AnimValue,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFit {
+    #[default]
+    Cover,
+    Contain,
+    Fill,
+    Native,
+}
+
+fn default_half() -> AnimValue {
+    AnimValue::Constant(0.5)
 }
 
 fn default_byte_radius() -> f64 {
