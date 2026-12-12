@@ -29,6 +29,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.parse
@@ -61,8 +62,9 @@ def _strip_html(s: str) -> str:
 
 def provider_status() -> list[dict[str, Any]]:
     return [
+        {"id": "polyhaven", "tier": "zero_key", "ready": True, "usage_tier": "cleared_for_render", "notes": "Poly Haven CC0 3D PBR Models (.glb packer with diffuse/normal/ARM maps)"},
         {"id": "openverse", "tier": "zero_key", "ready": True, "usage_tier": "cleared_for_render", "notes": "Flickr CC, Rawpixel, WordPress Photo Dir, Museums"},
-        {"id": "deviantart", "tier": "zero_key", "ready": True, "usage_tier": "moodboard_reference", "notes": "Official RSS search — concept art, character & set design"},
+        {"id": "deviantart", "tier": "zero_key", "ready": True, "usage_tier": "moodboard_reference", "notes": "Official RSS search — concept art, character & set design (noise-filtered)"},
         {"id": "artstation", "tier": "zero_key", "ready": True, "usage_tier": "moodboard_reference", "notes": "Official ArtStation artwork/channel RSS feeds"},
         {"id": "pinterest_board", "tier": "zero_key", "ready": True, "usage_tier": "moodboard_reference", "notes": "Official Pinterest public board RSS (<user>/<board>.rss)"},
         {"id": "cleveland", "tier": "zero_key", "ready": True, "usage_tier": "cleared_for_render", "notes": "Cleveland Museum of Art CC0 Open Access"},
@@ -513,8 +515,163 @@ def fetch_opengraph_url(url: str, media_kind: str = "image") -> dict[str, Any] |
     }
 
 
+def search_polyhaven_models(query: str, limit: int = 6) -> list[dict[str, Any]]:
+    data = _get("https://api.polyhaven.com/assets", params={"t": "models"}, timeout=10).json()
+    q_tokens = [t for t in re.findall(r"[a-z0-9]{3,}", query.lower()) if t not in ("the", "and", "with", "for", "from")]
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for slug, meta in data.items():
+        hay = " ".join([
+            slug.replace("_", " "),
+            str(meta.get("name") or ""),
+            " ".join(meta.get("categories") or []),
+            " ".join(meta.get("tags") or []),
+        ]).lower()
+        score = sum(3 if t in slug.lower() else (2 if t in hay else 0) for t in q_tokens)
+        if score > 0:
+            scored.append((score, slug, meta))
+    scored.sort(key=lambda x: (-x[0], -int(x[2].get("download_count") or 0)))
+    out: list[dict[str, Any]] = []
+    for _, slug, meta in scored[:limit]:
+        out.append({
+            "source": "polyhaven_3d",
+            "title": f"{meta.get('name', slug)} (3D CC0 .glb)",
+            "image_url": f"https://cdn.polyhaven.com/asset_img/thumbs/{slug}.png?width=512",
+            "full_url": f"https://polyhaven.com/a/{slug}",
+            "source_url": f"https://polyhaven.com/a/{slug}",
+            "license": "CC0 1.0 Public Domain (3D PBR Model)",
+            "creator": ", ".join((meta.get("authors") or {}).keys())[:90] or "Poly Haven",
+            "usage_tier": "cleared_for_render",
+            "media_kind": "model3d",
+            "model_slug": slug,
+            "notes": f"Fetch as self-contained .glb: moodboard_curate.py fetch-glb {slug} --out {slug}.glb",
+        })
+    return out
+
+
+def fetch_polyhaven_glb(slug: str, out_glb: pathlib.Path, res: str = "1k") -> dict[str, Any]:
+    """Download a Poly Haven CC0 glTF + .bin + PBR textures and pack into a single self-contained .glb."""
+    fdata = _get(f"https://api.polyhaven.com/files/{slug}", timeout=12).json()
+    gltf_res = (fdata.get("gltf") or {})
+    if res not in gltf_res:
+        res = next(iter(gltf_res.keys()), "1k")
+    entry = gltf_res[res]["gltf"]
+    gltf_doc = _get(entry["url"], timeout=15).json()
+    includes = entry.get("include") or {}
+
+    # Pack BIN chunk: start with original geometry .bin buffer(s), then append each texture as a bufferView
+    bin_buf = bytearray()
+    def pad4(buf: bytearray) -> None:
+        rem = len(buf) % 4
+        if rem:
+            buf.extend(b"\x00" * (4 - rem))
+
+    # Map original buffer URI -> byte offset in unified BIN
+    buf_offsets: list[int] = []
+    for b in gltf_doc.get("buffers") or []:
+        uri = b.get("uri")
+        raw = b""
+        if uri and uri in includes:
+            raw = _get(includes[uri]["url"], timeout=25).content
+        elif uri:
+            raw = _get(urllib.parse.urljoin(entry["url"], uri), timeout=25).content
+        pad4(bin_buf)
+        buf_offsets.append(len(bin_buf))
+        bin_buf.extend(raw)
+
+    # Adjust bufferViews to reference buffer 0 with accumulated offsets
+    bvs = gltf_doc.setdefault("bufferViews", [])
+    for bv in bvs:
+        bi = int(bv.get("buffer", 0))
+        off = buf_offsets[bi] if bi < len(buf_offsets) else 0
+        bv["buffer"] = 0
+        bv["byteOffset"] = int(bv.get("byteOffset", 0)) + off
+
+    # Embed external image URIs directly into BIN bufferViews
+    for img in gltf_doc.get("images") or []:
+        uri = img.pop("uri", None)
+        if not uri:
+            continue
+        if uri in includes:
+            img_bytes = _get(includes[uri]["url"], timeout=25).content
+        else:
+            img_bytes = _get(urllib.parse.urljoin(entry["url"], uri), timeout=25).content
+        pad4(bin_buf)
+        bv_off = len(bin_buf)
+        bin_buf.extend(img_bytes)
+        bv_idx = len(bvs)
+        bvs.append({"buffer": 0, "byteOffset": bv_off, "byteLength": len(img_bytes)})
+        img["bufferView"] = bv_idx
+        if uri.lower().endswith(".png"):
+            img["mimeType"] = "image/png"
+        elif uri.lower().endswith(".webp"):
+            img["mimeType"] = "image/webp"
+        else:
+            img["mimeType"] = "image/jpeg"
+
+    pad4(bin_buf)
+    gltf_doc["buffers"] = [{"byteLength": len(bin_buf)}]
+    json_bytes = bytearray(json.dumps(gltf_doc, separators=(",", ":")).encode("utf-8"))
+    while len(json_bytes) % 4 != 0:
+        json_bytes.extend(b" ")
+
+    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_buf)
+    out_glb.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_glb, "wb") as f:
+        f.write(b"glTF")
+        f.write(struct.pack("<II", 2, total_len))
+        f.write(struct.pack("<II", len(json_bytes), 0x4E4F534A))
+        f.write(json_bytes)
+        f.write(struct.pack("<II", len(bin_buf), 0x004E4942))
+        f.write(bin_buf)
+
+    return {
+        "ok": True,
+        "slug": slug,
+        "resolution": res,
+        "out": str(out_glb),
+        "bytes": total_len,
+        "images_embedded": len(gltf_doc.get("images") or []),
+        "license": "CC0 1.0 Public Domain",
+        "source_url": f"https://polyhaven.com/a/{slug}",
+    }
+
+
+NOISE_TOKENS = {
+    "anime", "waifu", "hentai", "nsfw", "furry", "chibi", "fanart", "cosplay",
+    "adoptable", "oc", "commission", "bikini", "lingerie", "pinup", "pin-up",
+    "manga", "vtuber", "pony", "mlp", "sonic", "pokemon", "minecraft", "roblox",
+}
+
+
+def filter_and_rank_results(query: str, items: list[dict[str, Any]], max_keep: int) -> list[dict[str, Any]]:
+    q_low = query.lower()
+    q_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", q_low) if t not in ("the", "and", "with", "for", "from", "into")}
+    allow_stylized = any(w in q_low for w in ("anime", "manga", "cartoon", "comic", "illustration", "concept art", "fantasy"))
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for it in items:
+        text = f"{it.get('title', '')} {it.get('creator', '')} {it.get('source_url', '')}".lower()
+        # Reject off-topic anime/pinup/fanart noise unless query asks for stylized art
+        if not allow_stylized and any(tok in text for tok in NOISE_TOKENS):
+            continue
+        # Reject generic book-cover/blank texture scans from IA/Wikimedia unless relevant
+        if "popular science monthly" in text and "magazine" not in q_low:
+            continue
+        overlap = sum(1 for t in q_tokens if t in text)
+        src = str(it.get("source", ""))
+        src_bonus = 1.5 if src.startswith(("polyhaven", "openverse", "wikimedia", "cleveland", "unsplash", "pexels")) else (
+            0.4 if src in ("deviantart", "artstation") else 0.8
+        )
+        # For noisy RSS feeds (DeviantArt), require at least 1 query keyword match in title/url
+        if src == "deviantart" and overlap == 0:
+            continue
+        scored.append((overlap * 2.0 + src_bonus, it))
+    scored.sort(key=lambda x: -x[0])
+    return [it for _, it in scored[:max_keep]]
+
+
 def search_multi_source(query: str, sources: list[str], limit_per_source: int = 3) -> list[dict[str, Any]]:
     dispatch = {
+        "polyhaven": search_polyhaven_models,
         "openverse": search_openverse,
         "deviantart": search_deviantart_rss,
         "artstation": search_artstation_rss,
@@ -528,14 +685,14 @@ def search_multi_source(query: str, sources: list[str], limit_per_source: int = 
     }
     out: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(sources)))) as pool:
-        futs = {pool.submit(dispatch[s], query, limit_per_source): s for s in sources if s in dispatch}
+        futs = {pool.submit(dispatch[s], query, limit_per_source + 2): s for s in sources if s in dispatch}
         for fut in as_completed(futs):
             sname = futs[fut]
             try:
                 out.extend(fut.result())
             except Exception as exc:
                 print(f"[warn] moodboard source `{sname}` failed: {exc}", file=sys.stderr)
-    return out
+    return filter_and_rank_results(query, out, max_keep=max(limit_per_source * 3, 6))
 
 
 # ---------------------------------------------------------------------------
@@ -548,6 +705,8 @@ def download_thumb(url: str, dest: pathlib.Path, max_dim: int = 560) -> tuple[Im
         if len(r.content) > 25 * 1024 * 1024:
             return None
         img = Image.open(BytesIO(r.content)).convert("RGB")
+        if min(img.size) < 160:
+            return None
         if max(img.size) > max_dim:
             img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -565,25 +724,51 @@ def download_thumb(url: str, dest: pathlib.Path, max_dim: int = 560) -> tuple[Im
 def extract_palette(images: list[Image.Image], count: int = 5) -> list[str]:
     if not images:
         return ["#1C1917", "#7C4A2D", "#D6A86E", "#A63D2F", "#EAE4D8"]
-    strip = Image.new("RGB", (120 * len(images), 120))
-    for i, im in enumerate(images):
-        strip.paste(im.resize((120, 120)), (i * 120, 0))
-    quant = strip.quantize(colors=max(count * 2, 8), method=Image.Quantize.MEDIANCUT)
+    # Sample pixels while ignoring pure-black studio/3D cutout backdrops & blown-out white borders
+    pixels: list[tuple[int, int, int]] = []
+    for im in images:
+        small = im.resize((72, 72), Image.Resampling.BILINEAR)
+        for r, g, b in small.getdata():
+            luma = 0.299 * r + 0.587 * g + 0.114 * b
+            if 16.0 <= luma <= 246.0:
+                pixels.append((r, g, b))
+    if len(pixels) < 32:
+        for im in images:
+            small = im.resize((48, 48), Image.Resampling.BILINEAR)
+            pixels.extend(small.getdata())
+    # Quantize filtered pixels into candidate buckets and score by frequency + slight chromatic boost
+    side = max(8, int(len(pixels) ** 0.5))
+    canvas = Image.new("RGB", (side, (len(pixels) + side - 1) // side))
+    canvas.putdata(pixels[: canvas.width * canvas.height])
+    quant = canvas.quantize(colors=max(count * 4, 16), method=Image.Quantize.MEDIANCUT)
     pal = quant.getpalette() or []
-    counts = sorted(quant.getcolors() or [], reverse=True)
+    raw_counts = quant.getcolors() or []
+    total_px = max(sum(c for c, _ in raw_counts), 1)
+
+    scored: list[tuple[float, tuple[int, int, int]]] = []
+    for cnt, idx in raw_counts:
+        r, g, b = pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2]
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        if luma < 14.0 or luma > 248.0:
+            continue
+        sat = (max(r, g, b) - min(r, g, b)) / 255.0
+        freq = cnt / total_px
+        # Favor representative tones while giving genuine chromatic accents (crimson, brass, steel) fair voice
+        score = freq * (1.0 + sat * 1.85)
+        scored.append((score, (r, g, b)))
+    scored.sort(key=lambda x: -x[0])
+
     hexes: list[str] = []
-    for _, idx in counts:
-        rgb = (pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2])
+    for _, rgb in scored:
         hx = f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
-        # Skip near-duplicates so palette shows distinct mood swatches
         if all(
-            abs(rgb[0] - int(h[1:3], 16)) + abs(rgb[1] - int(h[3:5], 16)) + abs(rgb[2] - int(h[5:7], 16)) > 48
+            abs(rgb[0] - int(h[1:3], 16)) + abs(rgb[1] - int(h[3:5], 16)) + abs(rgb[2] - int(h[5:7], 16)) > 56
             for h in hexes
         ):
             hexes.append(hx)
         if len(hexes) >= count:
             break
-    return hexes or ["#1C1917", "#7C4A2D", "#D6A86E", "#A63D2F", "#EAE4D8"]
+    return hexes or ["#2B211B", "#7C4A2D", "#C89552", "#A63D2F", "#DCD4C6"]
 
 
 def build_contact_sheet(images: list[tuple[str, Image.Image]], out_png: pathlib.Path) -> None:
@@ -669,6 +854,11 @@ def main() -> int:
     pp = sub.add_parser("providers", help="Show all zero-key and API-key curation providers and readiness status")
     pp.add_argument("--json", action="store_true", help="Emit JSON output (default)")
 
+    gp = sub.add_parser("fetch-glb", help="Download a Poly Haven CC0 3D model and pack textures into a single self-contained .glb")
+    gp.add_argument("slug", help="Poly Haven model slug (e.g. bench_vice_01, tool_cart, small_oil_can_01, Lantern_01)")
+    gp.add_argument("--out", required=True, help="Output .glb path")
+    gp.add_argument("--res", default="1k", help="Texture resolution tier (1k, 2k, 4k; default 1k)")
+
     cp = sub.add_parser("curate", help="Curate a multi-bucket Visual Moodboard (Style, Character, Set, Reference Videos/Movies)")
     cp.add_argument("--title", required=True, help="Project / film title")
     cp.add_argument("--out-dir", required=True, help="Output directory for index.html, moodboard.json, moodboard_sheet.png, look_specimens.png")
@@ -678,8 +868,9 @@ def main() -> int:
     cp.add_argument("--movie-query", default="", help="Optional movie/cinematography search query (uses TMDB if TMDB_API_KEY set, else IA/Openverse)")
     cp.add_argument("--pinterest-board", action="append", default=[], help="Public Pinterest board URL or <user>/<board> (repeatable)")
     cp.add_argument("--ref-url", action="append", default=[], help="Direct gallery/portfolio/still URL to pin via OpenGraph (repeatable)")
+    cp.add_argument("--pin-local", action="append", default=[], help="Pin a curated local image as <bucket>:<title>:<path> (repeatable)")
     cp.add_argument("--video-url", action="append", default=[], help="Reference YouTube/Vimeo video or movie trailer URL (repeatable)")
-    cp.add_argument("--sources", default="openverse,deviantart,artstation,cleveland,artic,wikimedia", help="Comma-separated gallery sources")
+    cp.add_argument("--sources", default="openverse,wikimedia,polyhaven,cleveland,artstation,deviantart", help="Comma-separated gallery sources")
     cp.add_argument("--limit", type=int, default=3, help="Max results per source per query (default 3)")
     cp.add_argument("--looks", default="original,agx_clean,kodak_500t,barry_lyndon,noir_35mm,archival_16mm,bleach_bypass,anamorphic_teal_amber", help="Looks to preview on the hero reference photo")
     cp.add_argument("--skip-gpu-looks", action="store_true", help="Skip GPU look specimen rendering")
@@ -688,6 +879,10 @@ def main() -> int:
 
     if args.cmd == "providers":
         print(json.dumps(provider_status(), indent=2))
+        return 0
+    if args.cmd == "fetch-glb":
+        res = fetch_polyhaven_glb(args.slug, pathlib.Path(args.out).resolve(), res=args.res)
+        print(json.dumps(res, indent=2))
         return 0
 
     out_dir = pathlib.Path(args.out_dir).resolve()
@@ -713,7 +908,7 @@ def main() -> int:
             it["bucket"] = "character_design"
             raw_items.append(it)
     if args.set_query:
-        set_sources = [s for s in sources if s in ("openverse", "deviantart", "artstation", "artic", "wikimedia", "unsplash", "pexels")] or sources
+        set_sources = [s for s in sources if s in ("polyhaven", "openverse", "wikimedia", "deviantart", "artstation", "unsplash", "pexels")] or sources
         for it in search_multi_source(args.set_query, set_sources, args.limit):
             it["bucket"] = "set_design"
             raw_items.append(it)
@@ -752,6 +947,25 @@ def main() -> int:
         except Exception as exc:
             print(f"[warn] video url `{vu}` failed: {exc}", file=sys.stderr)
 
+    for spec in args.pin_local:
+        parts = spec.split(":", 2)
+        if len(parts) == 3:
+            bkt, ttl, lpath = parts[0].strip(), parts[1].strip(), pathlib.Path(parts[2].strip())
+            if lpath.exists() and bkt in BUCKETS:
+                raw_items.insert(0, {
+                    "bucket": bkt,
+                    "source": "curated_plate",
+                    "title": ttl,
+                    "image_url": f"file://{lpath.resolve()}",
+                    "full_url": str(lpath.resolve()),
+                    "source_url": str(lpath.resolve()),
+                    "license": "Curated Production Plate",
+                    "creator": "Video Cortex Director",
+                    "usage_tier": "cleared_for_render",
+                    "media_kind": "image",
+                    "local_src": str(lpath.resolve()),
+                })
+
     # Deduplicate by image_url and download thumbnails in parallel
     seen: set[str] = set()
     deduped: list[dict[str, Any]] = []
@@ -766,11 +980,28 @@ def main() -> int:
     loaded_images: list[tuple[str, Image.Image]] = []
     hero_path: pathlib.Path | None = None
 
+    def fetch_or_load(it: dict[str, Any], dest: pathlib.Path) -> tuple[Image.Image, str] | None:
+        if it.get("local_src"):
+            try:
+                img = Image.open(it["local_src"]).convert("RGB")
+                if max(img.size) > 720:
+                    img.thumbnail((720, 720), Image.Resampling.LANCZOS)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                buf = BytesIO()
+                img.save(buf, format="JPEG", quality=88)
+                raw = buf.getvalue()
+                dest.write_bytes(raw)
+                return img, "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+            except Exception as exc:
+                print(f"[warn] local pin skipped ({it['local_src']}): {exc}", file=sys.stderr)
+                return None
+        return download_thumb(it["image_url"], dest)
+
     with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {}
         for idx, it in enumerate(deduped[:28]):
             dest = thumbs_dir / f"ref_{idx + 1:02d}.jpg"
-            futs[pool.submit(download_thumb, it["image_url"], dest)] = (idx, it, dest)
+            futs[pool.submit(fetch_or_load, it, dest)] = (idx, it, dest)
         ordered: list[tuple[int, dict[str, Any], pathlib.Path, tuple[Image.Image, str]]] = []
         for fut in as_completed(futs):
             idx, it, dest = futs[fut]
@@ -779,12 +1010,19 @@ def main() -> int:
                 ordered.append((idx, it, dest, res))
         ordered.sort(key=lambda x: x[0])
 
+    bucket_tags = {
+        "style_world": "STYLE",
+        "character_design": "CHAR",
+        "set_design": "SET",
+        "reference_videos": "VIDEO",
+    }
     for idx, it, dest, (im, data_uri) in ordered:
         pin_id = f"pin_{len(curated) + 1:02d}"
         is_hero = hero_path is None and it.get("bucket") in ("style_world", "set_design", "character_design")
         if is_hero:
             hero_path = dest
-        loaded_images.append((f"[{it['bucket'][:4]}] {it['title']}", im))
+        tag = bucket_tags.get(it["bucket"], it["bucket"][:5].upper())
+        loaded_images.append((f"[{tag}] {it['title']}", im))
         curated.append({
             "id": pin_id,
             "bucket": it["bucket"],
@@ -795,6 +1033,7 @@ def main() -> int:
             "image_url": it["image_url"],
             "local_file": str(dest.relative_to(out_dir)),
             "data_uri": data_uri,
+            "pin_palette": extract_palette([im], count=3),
             "license": it["license"],
             "creator": it["creator"],
             "usage_tier": it["usage_tier"],

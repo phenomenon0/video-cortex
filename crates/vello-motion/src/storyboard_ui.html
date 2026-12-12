@@ -739,6 +739,15 @@
       <div class="progress-track"><div class="progress-fill" id="approval-fill"></div></div>
     </div>
 
+    <div id="moodboard-sync-box" style="display:none;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);margin-bottom:4px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <span style="font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-faint);">Moodboard Sync</span>
+        <span id="mb-sync-look" style="font-size:10.5px;font-family:var(--font-mono);color:var(--text-muted);"></span>
+      </div>
+      <div id="mb-sync-swatches" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
+      <button type="button" id="mb-apply-look-btn" style="width:100%;font-size:11.5px;padding:5px 8px;justify-content:center;">Apply Moodboard Look to All Scenes</button>
+    </div>
+
     <div>
       <div class="sidebar-section-label">Scenes</div>
       <nav class="scene-nav" id="scene-nav"></nav>
@@ -1568,6 +1577,58 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     if (e.key === "j" || e.key === "ArrowRight") stepDrawer(1);
     if (e.key === "k" || e.key === "ArrowLeft") stepDrawer(-1);
   });
+
+  // Live Moodboard <-> Storyboard Sync (palette + locked Film Look via BroadcastChannel & localStorage)
+  const MB_SYNC_KEY = "vc_moodboard_sync_v1";
+  let syncedMoodboard = null;
+
+  function renderMoodboardSync(payload) {
+    if (!payload || !Array.isArray(payload.palette) || !payload.palette.length) return;
+    syncedMoodboard = payload;
+    const box = document.getElementById("moodboard-sync-box");
+    const lookEl = document.getElementById("mb-sync-look");
+    const swEl = document.getElementById("mb-sync-swatches");
+    if (!box || !swEl) return;
+    box.style.display = "block";
+    lookEl.textContent = payload.selected_look || "";
+    swEl.innerHTML = payload.palette.map((hx) => (
+      `<span title="${esc(hx)}" style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-family:var(--font-mono);padding:2px 5px;border-radius:4px;border:1px solid var(--border);background:var(--bg-subtle);">` +
+      `<span style="width:9px;height:9px;border-radius:2px;background:${esc(hx)};display:inline-block;"></span>${esc(hx)}</span>`
+    )).join("");
+  }
+
+  try {
+    const savedMb = localStorage.getItem(MB_SYNC_KEY);
+    if (savedMb) renderMoodboardSync(JSON.parse(savedMb));
+  } catch (_) {}
+
+  if (typeof BroadcastChannel !== "undefined") {
+    const ch = new BroadcastChannel("video_cortex_sync");
+    ch.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "vc:moodboard_sync") {
+        renderMoodboardSync(ev.data.payload);
+      }
+    });
+  }
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === MB_SYNC_KEY && ev.newValue) {
+      try { renderMoodboardSync(JSON.parse(ev.newValue)); } catch (_) {}
+    }
+  });
+  const mbApplyBtn = document.getElementById("mb-apply-look-btn");
+  if (mbApplyBtn) {
+    mbApplyBtn.addEventListener("click", () => {
+      if (!syncedMoodboard || !syncedMoodboard.selected_look) return;
+      for (const id of state.order) {
+        state.overrides[id].look = syncedMoodboard.selected_look;
+        if (state.dirty[id]) state.dirty[id].add("look");
+      }
+      renderHeaderAndSidebar();
+      renderMain();
+      renderDrawer();
+      showToast(`Applied Moodboard look (${syncedMoodboard.selected_look}) to all scenes`);
+    });
+  }
 
   renderHeaderAndSidebar();
   renderMain();

@@ -1,12 +1,17 @@
-// Headless 3D PBR + 2.5D Archival Cutout Shader with MRT Depth & Motion Vectors
+// Headless 3D Cinema PBR + 2.5D Archival Cutout Shader
+// Features: 2048x2048 9-tap PCF Shadow Map, Normal & Metallic-Roughness-AO Maps,
+// Multi-Lobe Cinema Studio HDR IBL, Ground Contact AO, Volumetric Light Haze & Dust,
+// and MRT Linear Depth + Motion Vectors for Optical Post-FX.
 
 struct FrameUniforms {
     view: mat4x4<f32>,
     view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
-    camera_pos: vec4<f32>,       // xyz = eye, w = unused
+    light_view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,       // xyz = eye, w = 1.0
     ambient: vec4<f32>,          // rgb = ambient color, a = ambient strength
     fog: vec4<f32>,              // rgb = fog color, a = fog density
+    env_params: vec4<f32>,       // x = shadow_strength, y = ibl_strength, z = volumetric_strength, w = time_sec
     light_pos: array<vec4<f32>, 4>,   // xyz = pos/dir, w = 1.0 if directional else 0.0
     light_col: array<vec4<f32>, 4>,   // rgb = color, a = intensity
 };
@@ -18,12 +23,18 @@ struct ObjectUniforms {
     emissive: vec4<f32>,         // rgb = emissive color, a = emissive strength
     rim: vec4<f32>,              // rgb = rim color, a = rim strength
     params: vec4<f32>,           // x = metallic, y = roughness, z = unlit (0/1), w = opacity
+    extra: vec4<f32>,            // x = has_normal_map (0/1), y = has_mr_map (0/1), z = receive_shadow (0/1), w = normal_scale
 };
 
 @group(0) @binding(0) var<uniform> frame_u: FrameUniforms;
+@group(0) @binding(1) var shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+
 @group(1) @binding(0) var<uniform> obj_u: ObjectUniforms;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(2) var albedo_sampler: sampler;
+@group(1) @binding(3) var normal_tex: texture_2d<f32>;
+@group(1) @binding(4) var mr_tex: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) pos: vec3<f32>,
@@ -91,6 +102,94 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
 }
 
+fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+    return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+}
+
+// Screen-space cotangent-frame normal perturbation (MikkTSpace-equivalent without extra vertex tangents)
+fn perturb_normal(n: vec3<f32>, world_pos: vec3<f32>, uv: vec2<f32>, map_n: vec3<f32>) -> vec3<f32> {
+    let dp1 = dpdx(world_pos);
+    let dp2 = dpdy(world_pos);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+
+    let max_len = max(dot(t, t), dot(b, b));
+    if (max_len < 1e-10) {
+        return n;
+    }
+    let invmax = inverseSqrt(max_len);
+    let tbn = mat3x3<f32>(t * invmax, b * invmax, n);
+    return normalize(tbn * map_n);
+}
+
+// Analytical Multi-Lobe Cinema Workshop / Studio HDR IBL
+fn eval_studio_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let d = normalize(dir);
+    let up = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+    // Warm overhead rafters/sky vs dark oiled workshop floor bounce
+    let floor_col = vec3<f32>(0.06, 0.045, 0.035);
+    let wall_col = vec3<f32>(0.11, 0.10, 0.11);
+    let ceiling_col = vec3<f32>(0.24, 0.21, 0.18);
+    var env = mix(floor_col, wall_col, smoothstep(0.0, 0.48, up));
+    env = mix(env, ceiling_col, smoothstep(0.45, 1.0, up));
+
+    // Roughness controls highlight sharpness of studio softboxes
+    let exp_sharp = mix(42.0, 3.0, roughness * roughness);
+
+    // Softbox 1: Warm tungsten overhead key panel (upper right-front)
+    let key_dir = normalize(vec3<f32>(0.55, 0.72, 0.42));
+    let key_lobe = pow(max(dot(d, key_dir), 0.0), exp_sharp);
+    env = env + vec3<f32>(1.55, 1.18, 0.78) * key_lobe * mix(1.3, 0.35, roughness);
+
+    // Softbox 2: Cool steel cinema window / rim bounce (upper left-back)
+    let rim_dir = normalize(vec3<f32>(-0.72, 0.38, -0.58));
+    let rim_lobe = pow(max(dot(d, rim_dir), 0.0), exp_sharp * 0.75);
+    env = env + vec3<f32>(0.52, 0.72, 1.05) * rim_lobe * mix(0.95, 0.28, roughness);
+
+    // Softbox 3: Subtle warm horizontal strip reflection (gives machined metal cylindrical gleam)
+    let strip = exp(-abs(d.y - 0.12) * mix(18.0, 3.5, roughness)) * smoothstep(-0.2, 0.8, d.z);
+    env = env + vec3<f32>(0.42, 0.35, 0.28) * strip * mix(0.65, 0.15, roughness);
+
+    return env;
+}
+
+// 9-tap PCF soft shadow lookup from 2048x2048 key-light shadow map
+fn sample_shadow_pcf(world_pos: vec3<f32>, world_n: vec3<f32>, key_dir: vec3<f32>) -> f32 {
+    let ndotl = max(dot(world_n, key_dir), 0.0);
+    let bias_n = mix(0.032, 0.008, ndotl);
+    let biased_pos = world_pos + world_n * bias_n;
+    let light_clip = frame_u.light_view_proj * vec4<f32>(biased_pos, 1.0);
+    if (light_clip.w <= 0.0001) {
+        return 1.0;
+    }
+    let ndc = light_clip.xyz / light_clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, -ndc.y * 0.5 + 0.5);
+    let depth = ndc.z;
+
+    if (uv.x < 0.005 || uv.x > 0.995 || uv.y < 0.005 || uv.y > 0.995 || depth <= 0.0 || depth >= 1.0) {
+        return 1.0;
+    }
+
+    let texel = vec2<f32>(1.0 / 2048.0, 1.0 / 2048.0);
+    let r = 1.65; // soft cinema penumbra radius
+    var sum = 0.0;
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(-r, -r) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(0.0, -r) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(r, -r) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(-r, 0.0) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(r, 0.0) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(-r, r) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(0.0, r) * texel, depth - 0.0012);
+    sum = sum + textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2<f32>(r, r) * texel, depth - 0.0012);
+    return sum / 9.0;
+}
+
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
     let tex = textureSample(albedo_tex, albedo_sampler, in.uv);
@@ -99,17 +198,36 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
         discard;
     }
 
-    // sRGB -> linear approximation for albedo
+    // sRGB -> linear albedo
     let albedo = pow(max(tex.rgb * obj_u.base_color.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-    var n = normalize(in.world_normal);
+    var geom_n = normalize(in.world_normal);
     if (!is_front) {
-        n = -n;
+        geom_n = -geom_n;
     }
+
+    var n = geom_n;
+    if (obj_u.extra.x > 0.5) {
+        let nmap = textureSample(normal_tex, albedo_sampler, in.uv).xyz * 2.0 - vec3<f32>(1.0);
+        let nscale = max(obj_u.extra.w, 0.25);
+        let scaled = normalize(vec3<f32>(nmap.xy * nscale, max(nmap.z, 0.1)));
+        n = perturb_normal(geom_n, in.world_pos, in.uv, scaled);
+    }
+
     let v = normalize(frame_u.camera_pos.xyz - in.world_pos);
     let n_dot_v = max(dot(n, v), 0.001);
 
-    let metallic = clamp(obj_u.params.x, 0.0, 1.0);
-    let roughness = clamp(obj_u.params.y, 0.06, 1.0);
+    var metallic = clamp(obj_u.params.x, 0.0, 1.0);
+    var roughness = clamp(obj_u.params.y, 0.06, 1.0);
+    var tex_ao = 1.0;
+    if (obj_u.extra.y > 0.5) {
+        // glTF 2.0 metallicRoughnessTexture: G = roughness, B = metallic, R = ambient occlusion (ORM convention)
+        let mr = textureSample(mr_tex, albedo_sampler, in.uv);
+        roughness = clamp(roughness * mr.g, 0.05, 1.0);
+        metallic = clamp(metallic * mr.b, 0.0, 1.0);
+        // Many glTF MR maps set R=1.0; ORM maps encode crevice AO in R
+        tex_ao = mix(1.0, clamp(mr.r, 0.15, 1.0), 0.85);
+    }
+
     let is_unlit = obj_u.params.z > 0.5;
 
     var color: vec3<f32>;
@@ -118,6 +236,19 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
     } else {
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
         var lo = vec3<f32>(0.0);
+
+        // Compute primary key-light direction for shadow map lookup
+        var key_l: vec3<f32>;
+        if (frame_u.light_pos[0].w > 0.5) {
+            key_l = normalize(frame_u.light_pos[0].xyz);
+        } else {
+            key_l = normalize(frame_u.light_pos[0].xyz - in.world_pos);
+        }
+        var shadow_vis = 1.0;
+        if (obj_u.extra.z > 0.5 && frame_u.env_params.x > 0.001) {
+            let pcf = sample_shadow_pcf(in.world_pos, geom_n, key_l);
+            shadow_vis = mix(1.0, pcf, clamp(frame_u.env_params.x, 0.0, 1.0));
+        }
 
         for (var i = 0u; i < 4u; i = i + 1u) {
             let intensity = frame_u.light_col[i].a;
@@ -132,7 +263,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
                 let delta = frame_u.light_pos[i].xyz - in.world_pos;
                 let dist = max(length(delta), 0.15);
                 l = delta / dist;
-                attenuation = 1.0 / (1.0 + 0.045 * dist + 0.012 * dist * dist);
+                attenuation = 1.0 / (1.0 + 0.038 * dist + 0.010 * dist * dist);
             }
 
             let h = normalize(v + l);
@@ -147,16 +278,26 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
             let spec = (ndf * g * f) / max(4.0 * n_dot_v * n_dot_l, 0.001);
             let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
             let radiance = frame_u.light_col[i].rgb * intensity * attenuation;
-            lo = lo + (kd * albedo / PI + spec) * radiance * n_dot_l;
+            let vis = select(1.0, shadow_vis, i == 0u);
+            lo = lo + (kd * albedo / PI + spec) * radiance * n_dot_l * vis;
         }
 
-        // Subtle hemisphere studio ambient + metallic studio reflection hint
-        let hemi = mix(vec3<f32>(0.25, 0.22, 0.24), vec3<f32>(1.0, 0.96, 0.90), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
-        let amb = frame_u.ambient.rgb * frame_u.ambient.a * hemi * albedo;
+        // Cinema Studio Multi-Lobe HDR IBL (Diffuse Irradiance + GGX Specular Reflections)
+        let ibl_str = max(frame_u.env_params.y, 0.75);
+        let f_ibl = fresnel_schlick_roughness(n_dot_v, f0, roughness);
+        let kd_ibl = (vec3<f32>(1.0) - f_ibl) * (1.0 - metallic);
+        let irradiance = eval_studio_ibl(n, 0.92);
+        let diffuse_ibl = irradiance * albedo * kd_ibl * frame_u.ambient.rgb * (frame_u.ambient.a * 1.45 + 0.35);
+
         let refl = reflect(-v, n);
-        let env_spec = mix(vec3<f32>(0.03, 0.03, 0.04), vec3<f32>(0.36, 0.28, 0.20), pow(clamp(refl.y * 0.5 + 0.5, 0.0, 1.0), 2.0));
-        let metal_env = env_spec * mix(vec3<f32>(0.04), albedo, metallic) * (1.0 - roughness * 0.75) * 0.65;
-        color = amb + lo + metal_env;
+        let prefiltered = eval_studio_ibl(refl, roughness);
+        // Crisp specular reflection on polished metals & varnished wood/paint
+        let env_brdf_scale = mix(1.0, 0.32, roughness * roughness);
+        let spec_ibl = prefiltered * f_ibl * env_brdf_scale * ibl_str;
+
+        // Subtle cavity/ambient grounding darkening in shadow regions
+        let cavity_ao = tex_ao * mix(0.68, 1.0, shadow_vis * 0.55 + 0.45);
+        color = (diffuse_ibl + spec_ibl) * cavity_ao + lo;
     }
 
     // Cinematic Fresnel rim light (separates dark silhouettes & metallic edges)
@@ -169,11 +310,20 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
     let em = obj_u.emissive.rgb * obj_u.emissive.a;
     color = color + em;
 
-    // Optional atmospheric distance fog
+    // Optional atmospheric distance fog + subtle volumetric key-light scattering
     if (frame_u.fog.a > 0.0001) {
         let fog_f = 1.0 - exp(-in.view_depth * frame_u.fog.a);
         let fog_lin = pow(max(frame_u.fog.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-        color = mix(color, fog_lin, clamp(fog_f, 0.0, 0.92));
+        // Forward-scattering volumetric cone toward key light
+        let ray_dir = normalize(in.world_pos - frame_u.camera_pos.xyz);
+        let key_dir_v = select(
+            normalize(frame_u.light_pos[0].xyz - frame_u.camera_pos.xyz),
+            normalize(frame_u.light_pos[0].xyz),
+            frame_u.light_pos[0].w > 0.5
+        );
+        let scatter = pow(max(dot(ray_dir, key_dir_v), 0.0), 4.0) * frame_u.env_params.z;
+        let vol_col = fog_lin + frame_u.light_col[0].rgb * scatter * 0.22;
+        color = mix(color, vol_col, clamp(fog_f, 0.0, 0.90));
     }
 
     // Screen-space UV velocity vector for shutter motion blur (guard near-plane w <= 0.05)

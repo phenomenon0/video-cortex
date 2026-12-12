@@ -6,9 +6,9 @@
 use crate::anim::eval_anim;
 use crate::assets::{AssetLibrary, DecodedImage};
 use crate::cinema3d::{
-    CinemaConfig, CinemaObjectKind, Mat4, MeshData, Vertex3D, build_box_mesh, build_cylinder_mesh,
-    build_gear_mesh, build_plane_mesh, build_slotted_disc_mesh, build_sparks_mesh, eval_camera,
-    eval_color_rgb, eval_transform3d, parse_glb_mesh,
+    CinemaConfig, CinemaObjectKind, GlbScene, Mat4, MeshData, Vec3, Vertex3D, build_box_mesh,
+    build_cylinder_mesh, build_gear_mesh, build_plane_mesh, build_slotted_disc_mesh,
+    build_sparks_mesh, eval_camera, eval_color_rgb, eval_transform3d, parse_glb_scene,
 };
 use crate::grade::{CinemaGradeConfig, CubeLut3D, ResolvedGrade, resolve_grade};
 use crate::timeline::TransitionKind;
@@ -39,9 +39,11 @@ struct FrameUniforms {
     view: [[f32; 4]; 4],
     view_proj: [[f32; 4]; 4],
     prev_view_proj: [[f32; 4]; 4],
+    light_view_proj: [[f32; 4]; 4],
     camera_pos: [f32; 4],
     ambient: [f32; 4],
     fog: [f32; 4],
+    env_params: [f32; 4], // shadow_strength, ibl_strength, volumetric_strength, time_sec
     light_pos: [[f32; 4]; 4],
     light_col: [[f32; 4]; 4],
 }
@@ -55,6 +57,7 @@ struct ObjectUniforms {
     emissive: [f32; 4],
     rim: [f32; 4],
     params: [f32; 4], // metallic, roughness, unlit, opacity
+    extra: [f32; 4],  // has_normal_map, has_mr_map, receive_shadow, normal_scale
 }
 
 #[repr(C)]
@@ -112,7 +115,10 @@ struct PreparedDraw {
     mesh: MeshData,
     uniforms: ObjectUniforms,
     texture_key: Option<String>,
+    normal_key: Option<String>,
+    mr_key: Option<String>,
     transparent: bool,
+    casts_shadow: bool,
     depth_sort_key: f32,
 }
 
@@ -127,20 +133,26 @@ pub enum CinemaRenderTarget<'a> {
 pub struct CinemaGpuPipeline {
     width: u32,
     height: u32,
+    shadow_pipeline: RenderPipeline,
     pbr_opaque_pipeline: RenderPipeline,
     pbr_alpha_pipeline: RenderPipeline,
     postfx_pipeline: RenderPipeline,
     halo_prepare_pipeline: RenderPipeline,
     halo_blur_pipeline: RenderPipeline,
     transition_pipeline: RenderPipeline,
+    shadow_frame_bgl: BindGroupLayout,
     frame_bgl: BindGroupLayout,
     object_bgl: BindGroupLayout,
     postfx_bgl: BindGroupLayout,
     halo_bgl: BindGroupLayout,
     transition_bgl: BindGroupLayout,
     linear_sampler: Sampler,
+    shadow_sampler: Sampler,
     white_tex: GpuTextureEntry,
+    flat_normal_tex: GpuTextureEntry,
     identity_lut: GpuLut3DEntry,
+    _shadow_tex: Texture,
+    shadow_view: TextureView,
     _hdr_tex: Texture,
     hdr_view: TextureView,
     _aux_tex: Texture,
@@ -163,24 +175,52 @@ pub struct CinemaGpuPipeline {
     trans_b_view: TextureView,
     texture_cache: HashMap<String, GpuTextureEntry>,
     lut_cache: HashMap<String, GpuLut3DEntry>,
-    glb_cache: HashMap<String, MeshData>,
+    glb_cache: HashMap<String, GlbScene>,
 }
 
 impl CinemaGpuPipeline {
     pub fn new(device: &Device, queue: &Queue, width: u32, height: u32) -> Result<Self> {
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("cinema-linear-sampler"),
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            address_mode_w: AddressMode::Repeat,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let shadow_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("cinema-shadow-sampler"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            compare: Some(CompareFunction::LessEqual),
+            ..Default::default()
+        });
 
         let white_img = DecodedImage::from_rgba(1, 1, vec![255, 255, 255, 255])?;
         let white_tex = upload_rgba_texture(device, queue, "cinema-white-1x1", &white_img);
+        let flat_n_img = DecodedImage::from_rgba(1, 1, vec![128, 128, 255, 255])?;
+        let flat_normal_tex = upload_rgba_texture(device, queue, "cinema-flat-normal-1x1", &flat_n_img);
+
+        let shadow_tex = device.create_texture(&TextureDescriptor {
+            label: Some("cinema-shadow-map-2048"),
+            size: Extent3d {
+                width: 2048,
+                height: 2048,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Depth32Float,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&TextureViewDescriptor::default());
 
         let make_rt = |label: &str, format: TextureFormat, extra: TextureUsages| -> (Texture, TextureView) {
             let tex = device.create_texture(&TextureDescriptor {
@@ -248,8 +288,8 @@ impl CinemaGpuPipeline {
 
         let identity_lut = upload_lut3d_texture(device, queue, "cinema-lut-identity", &CubeLut3D::identity_2());
 
-        let frame_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("cinema-frame-bgl"),
+        let shadow_frame_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("cinema-shadow-frame-bgl"),
             entries: &[BindGroupLayoutEntry {
                 binding: 0,
                 visibility: ShaderStages::VERTEX_FRAGMENT,
@@ -260,6 +300,38 @@ impl CinemaGpuPipeline {
                 },
                 count: None,
             }],
+        });
+
+        let frame_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("cinema-frame-bgl"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Depth,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         });
 
         let object_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -291,7 +363,37 @@ impl CinemaGpuPipeline {
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
+        });
+
+        let shadow_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("cinema-shadow-shader"),
+            source: ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
+        });
+        let shadow_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("cinema-shadow-layout"),
+            bind_group_layouts: &[Some(&shadow_frame_bgl), Some(&object_bgl)],
+            immediate_size: 0,
         });
 
         let pbr_shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -392,6 +494,46 @@ impl CinemaGpuPipeline {
                 cache: None,
             })
         };
+
+        let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("cinema-shadow-pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[Some(vbuf_layout.clone())],
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: StencilState::default(),
+                bias: DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                compilation_options: PipelineCompilationOptions::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let pbr_opaque_pipeline = make_pbr_pipeline("cinema-pbr-opaque", false);
         let pbr_alpha_pipeline = make_pbr_pipeline("cinema-pbr-alpha", true);
@@ -686,20 +828,26 @@ impl CinemaGpuPipeline {
         Ok(Self {
             width,
             height,
+            shadow_pipeline,
             pbr_opaque_pipeline,
             pbr_alpha_pipeline,
             postfx_pipeline,
             halo_prepare_pipeline,
             halo_blur_pipeline,
             transition_pipeline,
+            shadow_frame_bgl,
             frame_bgl,
             object_bgl,
             postfx_bgl,
             halo_bgl,
             transition_bgl,
             linear_sampler,
+            shadow_sampler,
             white_tex,
+            flat_normal_tex,
             identity_lut,
+            _shadow_tex: shadow_tex,
+            shadow_view,
             _hdr_tex: hdr_tex,
             hdr_view,
             _aux_tex: aux_tex,
@@ -942,17 +1090,41 @@ impl CinemaGpuPipeline {
         Ok(())
     }
 
-    fn ensure_glb(&mut self, assets: &AssetLibrary, src: &str) -> Result<MeshData> {
+    fn ensure_glb(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        assets: &AssetLibrary,
+        src: &str,
+    ) -> Result<GlbScene> {
         if let Some(m) = self.glb_cache.get(src) {
             return Ok(m.clone());
         }
         let bytes = assets
             .load_bytes(src)
             .with_context(|| format!("Failed loading GLB mesh `{src}`"))?;
-        let mesh = parse_glb_mesh(&bytes)
+        let scene = parse_glb_scene(&bytes)
             .with_context(|| format!("Failed parsing GLB mesh `{src}`"))?;
-        self.glb_cache.insert(src.to_string(), mesh.clone());
-        Ok(mesh)
+        // Upload all embedded glTF PBR images (baseColor, normal, metallicRoughness) into texture_cache
+        for (idx, img_bytes) in scene.images.iter().enumerate() {
+            if img_bytes.is_empty() {
+                continue;
+            }
+            let key = format!("glb://{src}#img_{idx}");
+            if self.texture_cache.contains_key(&key) {
+                continue;
+            }
+            if let Ok(dyn_img) = image::load_from_memory(img_bytes) {
+                let rgba = dyn_img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                if let Ok(decoded) = DecodedImage::from_rgba(w, h, rgba.into_raw()) {
+                    let entry = upload_rgba_texture(device, queue, &key, &decoded);
+                    self.texture_cache.insert(key, entry);
+                }
+            }
+        }
+        self.glb_cache.insert(src.to_string(), scene.clone());
+        Ok(scene)
     }
 
     /// Encode the optional 3D PBR + 2.5D archival cutout sub-pass, Vizvim quarter-res Halation field,
@@ -1019,13 +1191,33 @@ impl CinemaGpuPipeline {
                     1.0,
                 ]);
 
+            // Build key-light orthographic shadow view-projection framing the camera target stage
+            let key_target = cam.target;
+            let key_eye = if light_pos[0][3] > 0.5 {
+                let d = Vec3([light_pos[0][0], light_pos[0][1], light_pos[0][2]]).normalize();
+                key_target.add(d.scale(14.0))
+            } else {
+                let raw = Vec3([light_pos[0][0], light_pos[0][1], light_pos[0][2]]);
+                let d = raw.sub(key_target);
+                if d.len() < 1.5 {
+                    key_target.add(Vec3([4.0, 7.0, 5.0]))
+                } else {
+                    key_target.add(d.normalize().scale(d.len().clamp(6.0, 18.0)))
+                }
+            };
+            let light_view = Mat4::look_at_rh(key_eye, key_target, 0.0);
+            let light_proj = Mat4::orthographic_rh(-6.5, 6.5, -6.5, 6.5, 0.5, 36.0);
+            let light_view_proj = light_proj.mul(light_view);
+
             let frame_uniforms = FrameUniforms {
                 view: cam.view.0,
                 view_proj: cam.view_proj.0,
                 prev_view_proj: prev_cam.view_proj.0,
+                light_view_proj: light_view_proj.0,
                 camera_pos: [cam.eye.0[0], cam.eye.0[1], cam.eye.0[2], 1.0],
                 ambient: [amb_c[0], amb_c[1], amb_c[2], cinema.ambient_strength as f32],
                 fog: [fog_c[0], fog_c[1], fog_c[2], cinema.fog_density as f32],
+                env_params: [0.85, 1.0, 1.0, t_sec],
                 light_pos,
                 light_col,
             };
@@ -1062,8 +1254,81 @@ impl CinemaGpuPipeline {
                 let rim_str = eval_anim(&obj.material.rim_strength, f, fps) as f32;
 
                 let preloaded_glb = match &obj.kind {
-                    CinemaObjectKind::GltfMesh { src } => Some(self.ensure_glb(assets, src)?),
+                    CinemaObjectKind::GltfMesh { src, .. } => {
+                        Some((src.clone(), self.ensure_glb(device, queue, assets, src)?))
+                    }
                     _ => None,
+                };
+
+                let mut push_draw_full = |mesh: MeshData,
+                                          m: Mat4,
+                                          pm: Mat4,
+                                          tex_opt: Option<String>,
+                                          norm_opt: Option<String>,
+                                          mr_opt: Option<String>,
+                                          col: [f32; 4],
+                                          em: [f32; 4],
+                                          metallic: f32,
+                                          roughness: f32,
+                                          normal_scale: f32,
+                                          unlit_override: Option<bool>,
+                                          op_override: Option<f32>,
+                                          casts_shadow: bool|
+                 -> Result<()> {
+                    if let Some(ref t) = tex_opt
+                        && !t.starts_with("glb://")
+                    {
+                        self.ensure_texture(device, queue, assets, t)?;
+                    }
+                    if let Some(ref n) = norm_opt
+                        && !n.starts_with("glb://")
+                    {
+                        self.ensure_texture(device, queue, assets, n)?;
+                    }
+                    if let Some(ref mr) = mr_opt
+                        && !mr.starts_with("glb://")
+                    {
+                        self.ensure_texture(device, queue, assets, mr)?;
+                    }
+                    let center_world = m.transform_point([0.0, 0.0, 0.0]);
+                    let center_view = cam.view.transform_point(center_world);
+                    let op = op_override.unwrap_or(opacity);
+                    let unlit = unlit_override.unwrap_or(obj.material.unlit);
+                    let tex_has_alpha = tex_opt
+                        .as_deref()
+                        .and_then(|k| self.texture_cache.get(k))
+                        .is_some_and(|e| e.has_alpha);
+                    let is_alpha = op < 0.995 || col[3] < 0.995 || tex_has_alpha;
+                    let has_norm = norm_opt
+                        .as_deref()
+                        .is_some_and(|k| self.texture_cache.contains_key(k));
+                    let has_mr = mr_opt
+                        .as_deref()
+                        .is_some_and(|k| self.texture_cache.contains_key(k));
+                    draws.push(PreparedDraw {
+                        mesh,
+                        uniforms: ObjectUniforms {
+                            model: m.0,
+                            prev_model: pm.0,
+                            base_color: col,
+                            emissive: em,
+                            rim: [rim_col[0], rim_col[1], rim_col[2], rim_str],
+                            params: [metallic, roughness, if unlit { 1.0 } else { 0.0 }, op],
+                            extra: [
+                                if has_norm { 1.0 } else { 0.0 },
+                                if has_mr { 1.0 } else { 0.0 },
+                                if unlit { 0.0 } else { 1.0 },
+                                normal_scale,
+                            ],
+                        },
+                        texture_key: tex_opt,
+                        normal_key: norm_opt,
+                        mr_key: mr_opt,
+                        transparent: is_alpha,
+                        casts_shadow: casts_shadow && !unlit && op > 0.25,
+                        depth_sort_key: -center_view[2],
+                    });
+                    Ok(())
                 };
 
                 let mut push_draw = |mesh: MeshData,
@@ -1075,38 +1340,22 @@ impl CinemaGpuPipeline {
                                      unlit_override: Option<bool>,
                                      op_override: Option<f32>|
                  -> Result<()> {
-                    if let Some(ref t) = tex_opt {
-                        self.ensure_texture(device, queue, assets, t)?;
-                    }
-                    let center_world = m.transform_point([0.0, 0.0, 0.0]);
-                    let center_view = cam.view.transform_point(center_world);
-                    let op = op_override.unwrap_or(opacity);
-                    let unlit = unlit_override.unwrap_or(obj.material.unlit);
-                    let tex_has_alpha = tex_opt
-                        .as_deref()
-                        .and_then(|k| self.texture_cache.get(k))
-                        .is_some_and(|e| e.has_alpha);
-                    let is_alpha = op < 0.995 || col[3] < 0.995 || tex_has_alpha;
-                    draws.push(PreparedDraw {
+                    push_draw_full(
                         mesh,
-                        uniforms: ObjectUniforms {
-                            model: m.0,
-                            prev_model: pm.0,
-                            base_color: col,
-                            emissive: em,
-                            rim: [rim_col[0], rim_col[1], rim_col[2], rim_str],
-                            params: [
-                                obj.material.metallic,
-                                obj.material.roughness,
-                                if unlit { 1.0 } else { 0.0 },
-                                op,
-                            ],
-                        },
-                        texture_key: tex_opt,
-                        transparent: is_alpha,
-                        depth_sort_key: -center_view[2],
-                    });
-                    Ok(())
+                        m,
+                        pm,
+                        tex_opt,
+                        obj.material.normal_texture.clone(),
+                        obj.material.mr_texture.clone(),
+                        col,
+                        em,
+                        obj.material.metallic,
+                        obj.material.roughness,
+                        1.0,
+                        unlit_override,
+                        op_override,
+                        true,
+                    )
                 };
 
                 match &obj.kind {
@@ -1269,18 +1518,81 @@ impl CinemaGpuPipeline {
                             None,
                         )?;
                     }
-                    CinemaObjectKind::GltfMesh { .. } => {
-                        let mesh = preloaded_glb.expect("preloaded glb");
-                        push_draw(
-                            mesh,
-                            model,
-                            prev_model,
-                            obj.material.texture.clone(),
-                            base_col,
-                            [em_col[0], em_col[1], em_col[2], em_str],
-                            None,
-                            None,
-                        )?;
+                    CinemaObjectKind::GltfMesh {
+                        auto_fit_size,
+                        ground_bottom,
+                        ..
+                    } => {
+                        let (src_key, glb_scene) = preloaded_glb.expect("preloaded glb");
+                        let fit_m = auto_fit_size
+                            .map(|sz| glb_scene.auto_fit_matrix(sz, *ground_bottom))
+                            .unwrap_or(Mat4::IDENTITY);
+                        let m_world = model.mul(fit_m);
+                        let pm_world = prev_model.mul(fit_m);
+                        for prim in glb_scene.primitives {
+                            let prim_albedo = obj.material.texture.clone().or_else(|| {
+                                prim.base_color_image_idx
+                                    .map(|idx| format!("glb://{src_key}#img_{idx}"))
+                            });
+                            let prim_norm = obj.material.normal_texture.clone().or_else(|| {
+                                prim.normal_image_idx
+                                    .map(|idx| format!("glb://{src_key}#img_{idx}"))
+                            });
+                            let prim_mr = obj.material.mr_texture.clone().or_else(|| {
+                                prim.mr_image_idx
+                                    .map(|idx| format!("glb://{src_key}#img_{idx}"))
+                            });
+                            let col = [
+                                base_col[0] * prim.base_color_factor[0],
+                                base_col[1] * prim.base_color_factor[1],
+                                base_col[2] * prim.base_color_factor[2],
+                                base_col[3] * prim.base_color_factor[3],
+                            ];
+                            let prim_em = if em_str > 0.001 {
+                                [em_col[0], em_col[1], em_col[2], em_str]
+                            } else if prim.emissive_factor[0] > 0.001
+                                || prim.emissive_factor[1] > 0.001
+                                || prim.emissive_factor[2] > 0.001
+                            {
+                                [
+                                    prim.emissive_factor[0],
+                                    prim.emissive_factor[1],
+                                    prim.emissive_factor[2],
+                                    1.0,
+                                ]
+                            } else {
+                                [0.0, 0.0, 0.0, 0.0]
+                            };
+                            // Use glTF PBR metallic/roughness factors when textures or explicit glTF factors are present
+                            let has_glb_pbr = prim.mr_image_idx.is_some()
+                                || prim.base_color_image_idx.is_some();
+                            let metal = if has_glb_pbr {
+                                prim.metallic_factor
+                            } else {
+                                obj.material.metallic
+                            };
+                            let rough = if has_glb_pbr {
+                                prim.roughness_factor
+                            } else {
+                                obj.material.roughness
+                            };
+                            push_draw_full(
+                                prim.mesh,
+                                m_world,
+                                pm_world,
+                                prim_albedo,
+                                prim_norm,
+                                prim_mr,
+                                col,
+                                prim_em,
+                                metal,
+                                rough,
+                                prim.normal_scale,
+                                None,
+                                None,
+                                true,
+                            )?;
+                        }
                     }
                 }
             }
@@ -1305,13 +1617,31 @@ impl CinemaGpuPipeline {
                 contents: bytemuck::bytes_of(&frame_uniforms),
                 usage: BufferUsages::UNIFORM,
             });
-            let frame_bg = device.create_bind_group(&BindGroupDescriptor {
-                label: Some("cinema-frame-bg"),
-                layout: &self.frame_bgl,
+            let shadow_frame_bg = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("cinema-shadow-frame-bg"),
+                layout: &self.shadow_frame_bgl,
                 entries: &[BindGroupEntry {
                     binding: 0,
                     resource: frame_buf.as_entire_binding(),
                 }],
+            });
+            let frame_bg = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("cinema-frame-bg"),
+                layout: &self.frame_bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: frame_buf.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&self.shadow_view),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(&self.shadow_sampler),
+                    },
+                ],
             });
 
             struct GpuDrawItem {
@@ -1320,6 +1650,7 @@ impl CinemaGpuPipeline {
                 index_count: u32,
                 bg: BindGroup,
                 transparent: bool,
+                casts_shadow: bool,
             }
 
             let mut gpu_draws: Vec<GpuDrawItem> =
@@ -1349,6 +1680,18 @@ impl CinemaGpuPipeline {
                     .and_then(|k| self.texture_cache.get(k))
                     .map(|e| &e.view)
                     .unwrap_or(&self.white_tex.view);
+                let norm_view = d
+                    .normal_key
+                    .as_deref()
+                    .and_then(|k| self.texture_cache.get(k))
+                    .map(|e| &e.view)
+                    .unwrap_or(&self.flat_normal_tex.view);
+                let mr_view = d
+                    .mr_key
+                    .as_deref()
+                    .and_then(|k| self.texture_cache.get(k))
+                    .map(|e| &e.view)
+                    .unwrap_or(&self.white_tex.view);
                 let bg = device.create_bind_group(&BindGroupDescriptor {
                     label: Some("cinema-obj-bg"),
                     layout: &self.object_bgl,
@@ -1365,6 +1708,14 @@ impl CinemaGpuPipeline {
                             binding: 2,
                             resource: BindingResource::Sampler(&self.linear_sampler),
                         },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::TextureView(norm_view),
+                        },
+                        BindGroupEntry {
+                            binding: 4,
+                            resource: BindingResource::TextureView(mr_view),
+                        },
                     ],
                 });
                 gpu_draws.push(GpuDrawItem {
@@ -1373,7 +1724,38 @@ impl CinemaGpuPipeline {
                     index_count: d.mesh.indices.len() as u32,
                     bg,
                     transparent: d.transparent,
+                    casts_shadow: d.casts_shadow,
                 });
+            }
+
+            // Pass 0: Key-Light 2048x2048 Shadow Map Depth Pass
+            {
+                let mut sp = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("cinema-shadow-pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &self.shadow_view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(1.0),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                sp.set_pipeline(&self.shadow_pipeline);
+                sp.set_bind_group(0, &shadow_frame_bg, &[]);
+                for item in &gpu_draws {
+                    if !item.casts_shadow {
+                        continue;
+                    }
+                    sp.set_bind_group(1, &item.bg, &[]);
+                    sp.set_vertex_buffer(0, item.vbuf.slice(..));
+                    sp.set_index_buffer(item.ibuf.slice(..), IndexFormat::Uint32);
+                    sp.draw_indexed(0..item.index_count, 0, 0..1);
+                }
             }
 
             let bg_lin_r = (base_color.components[0].max(0.0) as f64).powf(2.2);

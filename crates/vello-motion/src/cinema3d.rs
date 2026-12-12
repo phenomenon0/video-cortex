@@ -267,6 +267,12 @@ pub struct MaterialPbr {
     /// Optional texture URI (`asset://...`, `procedural://...`, or file path).
     #[serde(default)]
     pub texture: Option<String>,
+    /// Optional tangent-space normal map URI (`asset://...` or path).
+    #[serde(default)]
+    pub normal_texture: Option<String>,
+    /// Optional glTF ORM/Metallic-Roughness map URI (`R=AO, G=Roughness, B=Metallic`).
+    #[serde(default)]
+    pub mr_texture: Option<String>,
     /// When true, renders unlit (ideal for glowing neon signs or clean backlit archival plates).
     #[serde(default)]
     pub unlit: bool,
@@ -284,6 +290,8 @@ impl Default for MaterialPbr {
             rim_strength: default_zero(),
             opacity: default_one(),
             texture: None,
+            normal_texture: None,
+            mr_texture: None,
             unlit: false,
         }
     }
@@ -388,9 +396,15 @@ pub enum CinemaObjectKind {
         #[serde(default = "default_spark_seed")]
         seed: u64,
     },
-    /// Binary glTF 2.0 (`.glb`) 3D mesh loaded from `asset://` or disk.
+    /// Binary glTF 2.0 (`.glb`) 3D mesh (with embedded PBR textures & node hierarchy) loaded from `asset://` or disk.
     GltfMesh {
         src: String,
+        /// Optional bounding-box max-extent normalization (world units) so arbitrary `.glb` scales fit predictably.
+        #[serde(default)]
+        auto_fit_size: Option<f32>,
+        /// When true (with `auto_fit_size`), shifts Y so the model's bottom rests cleanly at local `y = 0`.
+        #[serde(default)]
+        ground_bottom: bool,
     },
 }
 
@@ -627,6 +641,67 @@ impl Mat4 {
             [0.0, 0.0, z_far * nf, -1.0],
             [0.0, 0.0, z_far * z_near * nf, 0.0],
         ])
+    }
+
+    /// Right-handed orthographic projection for `wgpu` NDC `z in [0, 1]` (used for key-light shadow maps).
+    pub fn orthographic_rh(
+        left: f32,
+        right: f32,
+        bottom: f32,
+        top: f32,
+        z_near: f32,
+        z_far: f32,
+    ) -> Self {
+        let rl = 1.0 / (right - left).max(1e-5);
+        let tb = 1.0 / (top - bottom).max(1e-5);
+        let fn_inv = 1.0 / (z_near - z_far);
+        Self([
+            [2.0 * rl, 0.0, 0.0, 0.0],
+            [0.0, 2.0 * tb, 0.0, 0.0],
+            [0.0, 0.0, fn_inv, 0.0],
+            [-(right + left) * rl, -(top + bottom) * tb, z_near * fn_inv, 1.0],
+        ])
+    }
+
+    /// Convert glTF quaternion `[x, y, z, w]` to column-major rotation matrix.
+    pub fn from_quat(q: [f32; 4]) -> Self {
+        let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        let (x, y, z, w) = if len > 1e-6 {
+            (q[0] / len, q[1] / len, q[2] / len, q[3] / len)
+        } else {
+            (0.0, 0.0, 0.0, 1.0)
+        };
+        let xx = x * x;
+        let yy = y * y;
+        let zz = z * z;
+        let xy = x * y;
+        let xz = x * z;
+        let yz = y * z;
+        let wx = w * x;
+        let wy = w * y;
+        let wz = w * z;
+        Self([
+            [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0],
+            [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0],
+            [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+    }
+
+    /// Transform a direction/normal using the exact 3x3 cofactor (inverse-transpose) matrix.
+    pub fn transform_normal(self, n: [f32; 3]) -> [f32; 3] {
+        let c0 = Vec3([self.0[0][0], self.0[0][1], self.0[0][2]]);
+        let c1 = Vec3([self.0[1][0], self.0[1][1], self.0[1][2]]);
+        let c2 = Vec3([self.0[2][0], self.0[2][1], self.0[2][2]]);
+        let r0 = c1.cross(c2);
+        let r1 = c2.cross(c0);
+        let r2 = c0.cross(c1);
+        let out = Vec3([
+            r0.0[0] * n[0] + r1.0[0] * n[1] + r2.0[0] * n[2],
+            r0.0[1] * n[0] + r1.0[1] * n[1] + r2.0[1] * n[2],
+            r0.0[2] * n[0] + r1.0[2] * n[1] + r2.0[2] * n[2],
+        ]);
+        out.normalize().0
     }
 
     pub fn transform_point(self, p: [f32; 3]) -> [f32; 3] {
@@ -1038,11 +1113,108 @@ pub fn build_sparks_mesh(
 }
 
 // ---------------------------------------------------------------------------
-// Zero-Extra-Dependency Binary glTF 2.0 (`.glb`) Mesh Loader
+// Zero-Extra-Dependency Binary glTF 2.0 (`.glb`) PBR Scene & Mesh Loader
 // ---------------------------------------------------------------------------
 
-/// Parse a binary glTF 2.0 (`.glb`) file into merged `MeshData` (`POSITION`, `NORMAL`, `TEXCOORD_0`, `indices`).
-pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
+/// One rendered primitive inside a parsed `.glb` scene, with its baked node transform & PBR material.
+#[derive(Debug, Clone)]
+pub struct GlbPrimitive {
+    pub mesh: MeshData,
+    pub base_color_factor: [f32; 4],
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    pub emissive_factor: [f32; 3],
+    pub base_color_image_idx: Option<usize>,
+    pub normal_image_idx: Option<usize>,
+    pub mr_image_idx: Option<usize>,
+    pub normal_scale: f32,
+}
+
+/// Full binary glTF 2.0 (`.glb`) scene including multi-primitive PBR materials, embedded images, and AABB.
+#[derive(Debug, Clone)]
+pub struct GlbScene {
+    pub primitives: Vec<GlbPrimitive>,
+    /// Raw encoded image bytes (PNG/JPEG/WebP) indexed by glTF `images[]`.
+    pub images: Vec<Vec<u8>>,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+}
+
+impl GlbScene {
+    /// Compute a local normalization matrix that scales the model's longest dimension to `target_size`
+    /// and centers X/Z (and optionally rests the bottom on `y = 0` when `ground_bottom` is true).
+    pub fn auto_fit_matrix(&self, target_size: f32, ground_bottom: bool) -> Mat4 {
+        let dx = (self.bounds_max[0] - self.bounds_min[0]).max(1e-5);
+        let dy = (self.bounds_max[1] - self.bounds_min[1]).max(1e-5);
+        let dz = (self.bounds_max[2] - self.bounds_min[2]).max(1e-5);
+        let max_ext = dx.max(dy).max(dz);
+        let s = target_size / max_ext;
+        let cx = 0.5 * (self.bounds_min[0] + self.bounds_max[0]);
+        let cy = if ground_bottom {
+            self.bounds_min[1]
+        } else {
+            0.5 * (self.bounds_min[1] + self.bounds_max[1])
+        };
+        let cz = 0.5 * (self.bounds_min[2] + self.bounds_max[2]);
+        Mat4::scale([s, s, s]).mul(Mat4::translate([-cx, -cy, -cz]))
+    }
+}
+
+fn gltf_node_local_matrix(node: &serde_json::Value) -> Mat4 {
+    if let Some(arr) = node.get("matrix").and_then(|v| v.as_array())
+        && arr.len() == 16
+    {
+        let mut m = [[0.0_f32; 4]; 4];
+        for c in 0..4 {
+            for r in 0..4 {
+                m[c][r] = arr[c * 4 + r].as_f64().unwrap_or(0.0) as f32;
+            }
+        }
+        return Mat4(m);
+    }
+    let t = node
+        .get("translation")
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() == 3)
+        .map(|a| {
+            [
+                a[0].as_f64().unwrap_or(0.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+                a[2].as_f64().unwrap_or(0.0) as f32,
+            ]
+        })
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let r = node
+        .get("rotation")
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() == 4)
+        .map(|a| {
+            [
+                a[0].as_f64().unwrap_or(0.0) as f32,
+                a[1].as_f64().unwrap_or(0.0) as f32,
+                a[2].as_f64().unwrap_or(0.0) as f32,
+                a[3].as_f64().unwrap_or(1.0) as f32,
+            ]
+        })
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let s = node
+        .get("scale")
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() == 3)
+        .map(|a| {
+            [
+                a[0].as_f64().unwrap_or(1.0) as f32,
+                a[1].as_f64().unwrap_or(1.0) as f32,
+                a[2].as_f64().unwrap_or(1.0) as f32,
+            ]
+        })
+        .unwrap_or([1.0, 1.0, 1.0]);
+    Mat4::translate(t).mul(Mat4::from_quat(r)).mul(Mat4::scale(s))
+}
+
+/// Parse a binary glTF 2.0 (`.glb`) file into a full multi-primitive PBR [`GlbScene`]
+/// including node-hierarchy transforms, materials, and embedded textures.
+pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         bail!("Invalid GLB header (expected `glTF` magic)");
     }
@@ -1090,6 +1262,90 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
         .get("meshes")
         .and_then(|v| v.as_array())
         .context("GLB missing meshes array")?;
+    let materials = doc.get("materials").and_then(|v| v.as_array());
+    let textures = doc.get("textures").and_then(|v| v.as_array());
+    let images_json = doc.get("images").and_then(|v| v.as_array());
+
+    // Extract embedded binary images (`images[].bufferView`)
+    let mut embedded_images: Vec<Vec<u8>> = Vec::new();
+    if let Some(imgs) = images_json {
+        for img in imgs {
+            if let Some(bv_idx) = img.get("bufferView").and_then(|v| v.as_u64())
+                && let Some(bv) = buffer_views.get(bv_idx as usize)
+            {
+                let bv_off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let bv_len = bv.get("byteLength").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                if let Some(end) = bv_off.checked_add(bv_len)
+                    && end <= bin.len()
+                {
+                    embedded_images.push(bin[bv_off..end].to_vec());
+                    continue;
+                }
+            }
+            embedded_images.push(Vec::new());
+        }
+    }
+
+    let resolve_tex_img = |tex_info: Option<&serde_json::Value>| -> Option<usize> {
+        let tex_idx = tex_info?.get("index")?.as_u64()? as usize;
+        let tex = textures?.get(tex_idx)?;
+        let src_idx = tex.get("source")?.as_u64()? as usize;
+        if embedded_images.get(src_idx).is_some_and(|b| !b.is_empty()) {
+            Some(src_idx)
+        } else {
+            None
+        }
+    };
+
+    // Collect (mesh_index, world_matrix) pairs by traversing glTF scene graph; fallback to raw meshes[]
+    let mut mesh_instances: Vec<(usize, Mat4)> = Vec::new();
+    if let Some(nodes) = doc.get("nodes").and_then(|v| v.as_array()) {
+        fn walk_node(
+            node_idx: usize,
+            parent_m: Mat4,
+            nodes: &[serde_json::Value],
+            out: &mut Vec<(usize, Mat4)>,
+            depth: usize,
+        ) {
+            if depth > 64 {
+                return;
+            }
+            let Some(node) = nodes.get(node_idx) else {
+                return;
+            };
+            let world = parent_m.mul(gltf_node_local_matrix(node));
+            if let Some(mi) = node.get("mesh").and_then(|v| v.as_u64()) {
+                out.push((mi as usize, world));
+            }
+            if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+                for ch in children {
+                    if let Some(ci) = ch.as_u64() {
+                        walk_node(ci as usize, world, nodes, out, depth + 1);
+                    }
+                }
+            }
+        }
+
+        let scene_idx = doc.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if let Some(root_nodes) = doc
+            .get("scenes")
+            .and_then(|v| v.as_array())
+            .and_then(|s| s.get(scene_idx))
+            .and_then(|s| s.get("nodes"))
+            .and_then(|v| v.as_array())
+        {
+            for rn in root_nodes {
+                if let Some(ni) = rn.as_u64() {
+                    walk_node(ni as usize, Mat4::IDENTITY, nodes, &mut mesh_instances, 0);
+                }
+            }
+        }
+    }
+    if mesh_instances.is_empty() {
+        for mi in 0..meshes.len() {
+            mesh_instances.push((mi, Mat4::IDENTITY));
+        }
+    }
 
     let read_accessor_slice = |acc_idx: usize| -> Result<(&[u8], usize, usize, u64)> {
         let acc = accessors
@@ -1129,17 +1385,21 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
         Ok((&bin[start..bv_end], count, stride, comp_type))
     };
 
-    let mut all_verts = Vec::new();
-    let mut all_indices = Vec::new();
+    let mut primitives = Vec::new();
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
 
-    for mesh in meshes {
+    for (mesh_idx, world_m) in mesh_instances {
+        let Some(mesh) = meshes.get(mesh_idx) else {
+            continue;
+        };
         let Some(prims) = mesh.get("primitives").and_then(|v| v.as_array()) else {
             continue;
         };
         for prim in prims {
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
             if mode != 4 {
-                continue; // Only triangle-list primitives (mode 4) are rendered
+                continue;
             }
             let Some(attrs) = prim.get("attributes").and_then(|v| v.as_object()) else {
                 continue;
@@ -1153,7 +1413,13 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                 bail!("GLB POSITION must be FLOAT (5126), got {pos_ct}");
             }
             let pos_stride = pos_stride_raw.max(12);
-            if v_count > 0 && v_count.saturating_sub(1).saturating_mul(pos_stride).saturating_add(12) > pos_raw.len() {
+            if v_count > 0
+                && v_count
+                    .saturating_sub(1)
+                    .saturating_mul(pos_stride)
+                    .saturating_add(12)
+                    > pos_raw.len()
+            {
                 bail!("GLB POSITION buffer truncated for {v_count} vertices");
             }
 
@@ -1166,18 +1432,27 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                 .and_then(|v| v.as_u64())
                 .and_then(|i| read_accessor_slice(i as usize).ok());
 
-            let base_vertex = all_verts.len() as u32;
+            let mut verts = Vec::with_capacity(v_count);
             for vi in 0..v_count {
                 let po = vi * pos_stride;
                 if po + 12 > pos_raw.len() {
                     bail!("GLB POSITION truncated at vertex {vi}");
                 }
-                let pos = [
+                let local_pos = [
                     f32::from_le_bytes(pos_raw[po..po + 4].try_into().unwrap()),
                     f32::from_le_bytes(pos_raw[po + 4..po + 8].try_into().unwrap()),
                     f32::from_le_bytes(pos_raw[po + 8..po + 12].try_into().unwrap()),
                 ];
-                let normal = if let Some((nr, nc, nst, 5126)) = norm_data {
+                let pos = world_m.transform_point(local_pos);
+                for k in 0..3 {
+                    if pos[k] < bmin[k] {
+                        bmin[k] = pos[k];
+                    }
+                    if pos[k] > bmax[k] {
+                        bmax[k] = pos[k];
+                    }
+                }
+                let local_normal = if let Some((nr, nc, nst, 5126)) = norm_data {
                     let ns = if nst > 0 { nst } else { 12 };
                     let no = vi * ns;
                     if vi < nc && no + 12 <= nr.len() {
@@ -1192,6 +1467,7 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                 } else {
                     [0.0, 0.0, 1.0]
                 };
+                let normal = world_m.transform_normal(local_normal);
                 let uv = if let Some((ur, uc, ust, 5126)) = uv_data {
                     let us = if ust > 0 { ust } else { 8 };
                     let uo = vi * us;
@@ -1206,11 +1482,11 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                 } else {
                     [0.0, 0.0]
                 };
-                all_verts.push(Vertex3D { pos, normal, uv });
+                verts.push(Vertex3D { pos, normal, uv });
             }
 
             let had_normals = norm_data.is_some();
-            let prim_idx_start = all_indices.len();
+            let mut indices = Vec::new();
             if let Some(ind_idx) = prim.get("indices").and_then(|v| v.as_u64()) {
                 let (ir, ic, _, ict) = read_accessor_slice(ind_idx as usize)?;
                 let elem_bytes = match ict {
@@ -1222,6 +1498,7 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                 if ic.saturating_mul(elem_bytes) > ir.len() {
                     bail!("GLB index buffer truncated for {ic} indices");
                 }
+                indices.reserve(ic);
                 for k in 0..ic {
                     let idx_val = match ict {
                         5121 => ir[k] as u32,
@@ -1232,30 +1509,21 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                     if (idx_val as usize) >= v_count {
                         bail!("GLB index {idx_val} out of bounds for primitive vertex count {v_count}");
                     }
-                    let global_idx = base_vertex
-                        .checked_add(idx_val)
-                        .context("GLB vertex index u32 overflow")?;
-                    all_indices.push(global_idx);
+                    indices.push(idx_val);
                 }
             } else {
-                for k in 0..v_count as u32 {
-                    let global_idx = base_vertex
-                        .checked_add(k)
-                        .context("GLB vertex index u32 overflow")?;
-                    all_indices.push(global_idx);
-                }
+                indices.extend(0..v_count as u32);
             }
 
-            // Recompute smooth-accumulated triangle normals when GLB omitted NORMAL attribute
             if !had_normals {
                 let mut acc = vec![[0.0_f32; 3]; v_count];
-                for tri in all_indices[prim_idx_start..].chunks_exact(3) {
-                    let i0 = (tri[0] - base_vertex) as usize;
-                    let i1 = (tri[1] - base_vertex) as usize;
-                    let i2 = (tri[2] - base_vertex) as usize;
-                    let p0 = Vec3(all_verts[tri[0] as usize].pos);
-                    let p1 = Vec3(all_verts[tri[1] as usize].pos);
-                    let p2 = Vec3(all_verts[tri[2] as usize].pos);
+                for tri in indices.chunks_exact(3) {
+                    let i0 = tri[0] as usize;
+                    let i1 = tri[1] as usize;
+                    let i2 = tri[2] as usize;
+                    let p0 = Vec3(verts[i0].pos);
+                    let p1 = Vec3(verts[i1].pos);
+                    let p2 = Vec3(verts[i2].pos);
                     let fnrm = p1.sub(p0).cross(p2.sub(p0));
                     for idx in [i0, i1, i2] {
                         acc[idx][0] += fnrm.0[0];
@@ -1264,17 +1532,94 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
                     }
                 }
                 for (vi, sum) in acc.into_iter().enumerate() {
-                    let n = Vec3(sum).normalize().0;
-                    all_verts[(base_vertex as usize) + vi].normal = n;
+                    verts[vi].normal = Vec3(sum).normalize().0;
                 }
             }
+
+            // Parse glTF PBR material factors & texture bindings
+            let mut base_color_factor = [1.0_f32, 1.0, 1.0, 1.0];
+            let mut metallic_factor = 1.0_f32;
+            let mut roughness_factor = 1.0_f32;
+            let mut emissive_factor = [0.0_f32; 3];
+            let mut base_color_image_idx = None;
+            let mut normal_image_idx = None;
+            let mut mr_image_idx = None;
+            let mut normal_scale = 1.0_f32;
+
+            if let Some(mat_idx) = prim.get("material").and_then(|v| v.as_u64())
+                && let Some(mat) = materials.and_then(|ms| ms.get(mat_idx as usize))
+            {
+                if let Some(pbr) = mat.get("pbrMetallicRoughness") {
+                    if let Some(arr) = pbr.get("baseColorFactor").and_then(|v| v.as_array())
+                        && arr.len() == 4
+                    {
+                        for k in 0..4 {
+                            base_color_factor[k] = arr[k].as_f64().unwrap_or(1.0) as f32;
+                        }
+                    }
+                    if let Some(mf) = pbr.get("metallicFactor").and_then(|v| v.as_f64()) {
+                        metallic_factor = mf as f32;
+                    }
+                    if let Some(rf) = pbr.get("roughnessFactor").and_then(|v| v.as_f64()) {
+                        roughness_factor = rf as f32;
+                    }
+                    base_color_image_idx = resolve_tex_img(pbr.get("baseColorTexture"));
+                    mr_image_idx = resolve_tex_img(pbr.get("metallicRoughnessTexture"));
+                }
+                if let Some(nt) = mat.get("normalTexture") {
+                    normal_image_idx = resolve_tex_img(Some(nt));
+                    if let Some(sc) = nt.get("scale").and_then(|v| v.as_f64()) {
+                        normal_scale = sc as f32;
+                    }
+                }
+                if let Some(arr) = mat.get("emissiveFactor").and_then(|v| v.as_array())
+                    && arr.len() == 3
+                {
+                    for k in 0..3 {
+                        emissive_factor[k] = arr[k].as_f64().unwrap_or(0.0) as f32;
+                    }
+                }
+            }
+
+            primitives.push(GlbPrimitive {
+                mesh: MeshData {
+                    vertices: verts,
+                    indices,
+                },
+                base_color_factor,
+                metallic_factor,
+                roughness_factor,
+                emissive_factor,
+                base_color_image_idx,
+                normal_image_idx,
+                mr_image_idx,
+                normal_scale,
+            });
         }
     }
 
-    if all_verts.is_empty() {
+    if primitives.is_empty() {
         bail!("GLB contained no valid mesh geometry");
     }
 
+    Ok(GlbScene {
+        primitives,
+        images: embedded_images,
+        bounds_min: bmin,
+        bounds_max: bmax,
+    })
+}
+
+/// Parse a binary glTF 2.0 (`.glb`) file into merged `MeshData` (`POSITION`, `NORMAL`, `TEXCOORD_0`, `indices`).
+pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
+    let scene = parse_glb_scene(bytes)?;
+    let mut all_verts = Vec::new();
+    let mut all_indices = Vec::new();
+    for prim in scene.primitives {
+        let base = all_verts.len() as u32;
+        all_verts.extend(prim.mesh.vertices);
+        all_indices.extend(prim.mesh.indices.into_iter().map(|i| i + base));
+    }
     Ok(MeshData {
         vertices: all_verts,
         indices: all_indices,
