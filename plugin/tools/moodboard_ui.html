@@ -227,6 +227,7 @@
     </div>
 
     <div class="sidebar-actions">
+      <button type="button" class="btn-primary" id="save-studio-btn" style="display:none;">Save Moodboard to Studio</button>
       <button type="button" class="btn-primary" id="export-btn">Export moodboard.json</button>
       <button type="button" id="copy-brief-btn">Copy Agent Direction Brief</button>
     </div>
@@ -267,6 +268,24 @@
 
       <section class="pin-grid" id="pin-grid" aria-label="Curated moodboard references"></section>
 
+      <section class="add-panel" id="live-search-panel" style="display:none;margin-bottom:16px;" aria-label="Search reference galleries live">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <strong>Search Galleries Live (Openverse · DeviantArt · ArtStation · Museums · Wikimedia)</strong>
+          <span style="font-size:11.5px;color:var(--text-muted);" id="live-search-status">Studio Live</span>
+        </div>
+        <div class="add-row">
+          <input id="live-search-q" type="text" placeholder="Search lighting, wardrobe, 1960s Italian workshop, concept art..." />
+          <select id="live-search-bucket">
+            <option value="style_world">Style &amp; World</option>
+            <option value="character_design">Character Design</option>
+            <option value="set_design">Set &amp; Prop Design</option>
+            <option value="reference_videos">Reference Videos &amp; Movies</option>
+          </select>
+          <button type="button" class="btn-primary" id="live-search-btn">Search Galleries</button>
+        </div>
+        <div id="live-search-results" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:12px;"></div>
+      </section>
+
       <section class="add-panel" aria-label="Add custom reference">
         <strong>Add Reference Pin / Movie / YouTube Clip</strong>
         <div class="add-row">
@@ -302,6 +321,8 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
 
   const SYNC_KEY = "vc_moodboard_sync_v1";
   const syncChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("video_cortex_sync") : null;
+  let studioLive = false;
+  let autoSaveTimer = null;
 
   const state = {
     bucket: "all",
@@ -313,7 +334,51 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
     paletteScope: "All Kept",
     notes: Object.assign({ style_world: "", character_design: "", set_design: "", reference_videos: "" }, DATA.collaboration_notes || {}),
     items: (DATA.items || []).map((it) => ({ ...it })),
+    lookSpecUrl: "",
   };
+
+  async function saveToStudio(quiet = true) {
+    if (!studioLive) return;
+    try {
+      const res = await fetch("/api/moodboard/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildPayload()),
+      });
+      if (res.ok && !quiet) toast("Saved moodboard.json to Studio");
+    } catch (_) {}
+  }
+
+  function scheduleAutoSave() {
+    if (!studioLive) return;
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => saveToStudio(true), 650);
+  }
+
+  async function repreviewHeroLooks(heroItem) {
+    if (!studioLive || !heroItem || !heroItem.local_path) return;
+    const pill = document.getElementById("selected-look-pill");
+    if (pill) pill.textContent = "Rendering GPU looks...";
+    try {
+      const res = await fetch("/api/moodboard/repreview-looks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin_id: heroItem.id, local_path: heroItem.local_path }),
+      });
+      if (res.ok) {
+        const out = await res.json();
+        if (out.data_uri) {
+          DATA.look_specimens_data_uri = out.data_uri;
+          state.lookSpecUrl = out.url || "/moodboard/look_specimens.png";
+          const img = document.getElementById("look-spec-img");
+          if (img) img.src = out.data_uri;
+          broadcastSync();
+          toast("Updated GPU Look Specimens for new Hero");
+        }
+      }
+    } catch (_) {}
+    if (pill) pill.textContent = state.selectedLook;
+  }
 
   function hexToRgb(hx) {
     const m = /^#?([0-9a-f]{6})$/i.exec(String(hx || "").trim());
@@ -395,6 +460,7 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
       selected_score_mood: state.selectedScore,
       kept_count: kept.length,
       hero_title: hero ? hero.title : "",
+      look_specimens_url: state.lookSpecUrl || "",
       notes: state.notes,
       updated_at: Date.now(),
     };
@@ -570,6 +636,8 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
         const hit = state.items.find((x) => x.id === btn.dataset.hero);
         if (hit) hit.status = "hero";
         renderAll();
+        scheduleAutoSave();
+        if (hit) repreviewHeroLooks(hit);
       });
     });
     grid.querySelectorAll("[data-keep]").forEach((btn) => {
@@ -577,6 +645,7 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
         const hit = state.items.find((x) => x.id === btn.dataset.keep);
         if (hit) hit.status = "keep";
         renderAll();
+        scheduleAutoSave();
       });
     });
     grid.querySelectorAll("[data-rej]").forEach((btn) => {
@@ -584,6 +653,7 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
         const hit = state.items.find((x) => x.id === btn.dataset.rej);
         if (hit) hit.status = "reject";
         renderAll();
+        scheduleAutoSave();
       });
     });
     grid.querySelectorAll("[data-move]").forEach((sel) => {
@@ -591,6 +661,7 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
         const hit = state.items.find((x) => x.id === sel.dataset.move);
         if (hit) hit.bucket = sel.value;
         renderAll();
+        scheduleAutoSave();
       });
     });
   }
@@ -606,11 +677,13 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
     state.selectedLook = e.target.value;
     renderSidebar();
     broadcastSync();
+    scheduleAutoSave();
   });
   document.getElementById("score-sel").addEventListener("change", (e) => {
     state.selectedScore = e.target.value;
     renderSidebar();
     broadcastSync();
+    scheduleAutoSave();
   });
   document.getElementById("toggle-looks-btn").addEventListener("click", () => {
     state.showLookSpec = !state.showLookSpec;
@@ -662,6 +735,7 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
     document.getElementById("add-title").value = "";
     document.getElementById("add-url").value = "";
     renderAll();
+    scheduleAutoSave();
     toast("Added reference pin");
   });
 
@@ -699,6 +773,104 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
     }
     navigator.clipboard?.writeText(lines.join("\n")).then(() => toast("Copied moodboard brief")).catch(() => toast("Use Export moodboard.json"));
   });
+
+  document.getElementById("save-studio-btn").addEventListener("click", () => saveToStudio(false));
+
+  document.getElementById("live-search-btn").addEventListener("click", async () => {
+    const q = document.getElementById("live-search-q").value.trim();
+    const bucket = document.getElementById("live-search-bucket").value;
+    const statusEl = document.getElementById("live-search-status");
+    const box = document.getElementById("live-search-results");
+    if (!q) return;
+    statusEl.textContent = "Searching galleries...";
+    box.innerHTML = "";
+    try {
+      const res = await fetch("/api/moodboard/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, bucket, limit: 3 }),
+      });
+      const out = await res.json();
+      if (!out.ok || !Array.isArray(out.results) || !out.results.length) {
+        statusEl.textContent = "No gallery matches";
+        return;
+      }
+      statusEl.textContent = `${out.results.length} results`;
+      box.innerHTML = out.results.map((r, idx) => (
+        `<div style="border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--bg-subtle);display:flex;flex-direction:column;">` +
+        `<img src="${esc(r.image_url)}" alt="${esc(r.title)}" style="width:100%;height:110px;object-fit:cover;background:#111;" loading="lazy" />` +
+        `<div style="padding:7px 8px;display:flex;flex-direction:column;gap:5px;flex:1;">` +
+        `<div style="font-size:11.5px;font-weight:500;line-height:1.3;">${esc(r.title).slice(0, 62)}</div>` +
+        `<div style="font-size:10.5px;color:var(--text-muted);">${esc(r.source)}</div>` +
+        `<button type="button" data-pin-idx="${idx}" style="margin-top:auto;font-size:11.5px;padding:4px 7px;">+ Pin to Moodboard</button>` +
+        `</div></div>`
+      )).join("");
+      box.querySelectorAll("[data-pin-idx]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const hit = out.results[Number(btn.dataset.pinIdx)];
+          if (!hit) return;
+          btn.disabled = true;
+          btn.textContent = "Pinning...";
+          try {
+            const pr = await fetch("/api/moodboard/pin", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(hit),
+            });
+            const po = await pr.json();
+            if (po.ok && po.item) {
+              state.items.unshift(po.item);
+              renderAll();
+              scheduleAutoSave();
+              btn.textContent = "Pinned";
+              toast("Pinned reference + extracted palette");
+            }
+          } catch (_) {
+            btn.disabled = false;
+            btn.textContent = "+ Pin to Moodboard";
+          }
+        });
+      });
+    } catch (_) {
+      statusEl.textContent = "Search failed";
+    }
+  });
+
+  // Auto-detect unified live Studio server & hydrate latest saved moodboard.json
+  fetch("/api/health").then((r) => r.ok ? r.json() : null).then(async (h) => {
+    if (h && h.ok && Array.isArray(h.capabilities) && h.capabilities.includes("moodboard_save")) {
+      studioLive = true;
+      document.getElementById("save-studio-btn").style.display = "block";
+      document.getElementById("export-btn").classList.remove("btn-primary");
+      document.getElementById("live-search-panel").style.display = "block";
+      try {
+        const mr = await fetch("/moodboard/moodboard.json?t=" + Date.now());
+        if (mr.ok) {
+          const saved = await mr.json();
+          if (saved.selected_look) state.selectedLook = saved.selected_look;
+          if (saved.selected_score_mood) state.selectedScore = saved.selected_score_mood;
+          if (saved.collaboration_notes) Object.assign(state.notes, saved.collaboration_notes);
+          if (Array.isArray(saved.items) && saved.items.length) {
+            const byId = new Map(state.items.map((it) => [it.id, it]));
+            const hydrated = [];
+            for (const si of saved.items) {
+              const orig = byId.get(si.id);
+              if (orig) {
+                hydrated.push({ ...orig, ...si, data_uri: orig.data_uri || si.data_uri || "" });
+              } else {
+                const relImg = si.local_path && si.local_path.includes("/moodboard/refs/")
+                  ? "/moodboard/refs/" + si.local_path.split("/moodboard/refs/").pop()
+                  : (si.image_url || "");
+                hydrated.push({ ...si, data_uri: si.data_uri || relImg });
+              }
+            }
+            state.items = hydrated;
+          }
+          renderAll();
+        }
+      } catch (_) {}
+    }
+  }).catch(() => {});
 
   renderAll();
 })();

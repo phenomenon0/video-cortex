@@ -147,6 +147,44 @@ export function audioTransition(spec = {}) {
   return normalizeObject(spec);
 }
 
+/** Built-in deterministic procedural PBR textures & equirectangular HDRIs. */
+export const ProceduralTex = Object.freeze({
+  windowGrid: "procedural://window_grid",
+  woodDesk: "procedural://wood_desk",
+  woodDeskNormal: "procedural://wood_desk_normal",
+  woodDeskMr: "procedural://wood_desk_mr",
+  topoMap: "procedural://topo_map",
+  blueprintGrid: "procedural://blueprint_grid",
+  steelDoorLeft: "procedural://steel_door_left",
+  steelDoorRight: "procedural://steel_door_right",
+  brushedMetal: "procedural://brushed_metal",
+  brushedMetalNormal: "procedural://brushed_metal_normal",
+  brushedMetalMr: "procedural://brushed_metal_mr",
+  radialMetal: "procedural://radial_metal",
+  radialMetalNormal: "procedural://radial_metal_normal",
+  radialMetalMr: "procedural://radial_metal_mr",
+  asphalt: "procedural://asphalt",
+  sparkStreak: "procedural://spark_streak",
+  hdriWorkshop: "procedural://hdri_workshop",
+  hdriDaylight: "procedural://hdri_daylight",
+  hdriNoir: "procedural://hdri_noir",
+});
+
+/** Build a normalized CinemaConfig (camera, lights, objects, postFx/ssaoStrength, envHdri, envIntensity). */
+export function cinemaConfig(spec = {}) {
+  return normalizeObject(spec);
+}
+
+/** Build a normalized CinemaObject (`gltf_mesh`, `disc3d`, `gear3d`, `plane3d`, `box3d`, `spark_emitter3d`, etc.). */
+export function cinemaObject(type, spec = {}) {
+  return normalizeObject({ type, ...spec });
+}
+
+/** Shorthand for a binary glTF 2.0 `.glb` 3D PBR prop with optional auto-fit & floor grounding. */
+export function gltfMesh(src, spec = {}) {
+  return cinemaObject("gltf_mesh", { src, ...spec });
+}
+
 export const PortSide = Object.freeze({
   top: "top",
   bottom: "bottom",

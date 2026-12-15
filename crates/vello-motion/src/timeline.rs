@@ -430,7 +430,7 @@ pub struct FilmIr {
     pub fps: u32,
     #[serde(default)]
     pub audio_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "audio")]
     pub audio_map: Option<AudioMapSpec>,
     /// Optional global Cinema Grade / Vizvim Film Stock / AgX / `.cube` LUT inherited by all scenes
     /// (individual scenes can override via `scene.grade`).

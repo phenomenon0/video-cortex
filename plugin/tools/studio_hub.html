@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>__STUDIO_TITLE__ — Video Cortex Studio</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-sidebar: #f7f7f5;
+    --bg-subtle: #f1f1ef;
+    --bg-hover: rgba(55, 53, 47, 0.055);
+    --bg-active: rgba(55, 53, 47, 0.09);
+    --text: #37352f;
+    --text-muted: #787774;
+    --text-faint: #9b9a97;
+    --border: rgba(55, 53, 47, 0.11);
+    --accent: #2383e2;
+    --accent-soft: rgba(35, 131, 226, 0.11);
+    --ok-bg: #e7f5ee; --ok-fg: #1d6f42;
+    --warn-bg: #fbf3db; --warn-fg: #8d5c00;
+    --err-bg: #fdebec; --err-fg: #b42318;
+    --radius: 8px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  [data-theme="dark"] {
+    --bg: #191919;
+    --bg-sidebar: #202020;
+    --bg-subtle: #262626;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.11);
+    --text: #e6e5e1;
+    --text-muted: #9b9a97;
+    --text-faint: #6f6e6b;
+    --border: rgba(255, 255, 255, 0.09);
+    --accent: #529cca;
+    --accent-soft: rgba(82, 156, 202, 0.16);
+    --ok-bg: rgba(45, 160, 96, 0.18); --ok-fg: #6bd397;
+    --warn-bg: rgba(235, 179, 5, 0.16); --warn-fg: #f0c24b;
+    --err-bg: rgba(220, 68, 68, 0.18); --err-fg: #f68d8d;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; max-width: 100%; overflow-x: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, a { font: inherit; color: inherit; }
+  button {
+    cursor: pointer; background: transparent;
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 11px; font-size: 13px;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  button:hover { background: var(--bg-hover); }
+  button:disabled { opacity: 0.52; cursor: not-allowed; }
+  button.btn-primary {
+    background: var(--text); color: var(--bg);
+    border-color: var(--text); font-weight: 500;
+  }
+  button.btn-primary:hover:not(:disabled) { opacity: 0.88; }
+
+  .shell { display: flex; min-height: 100vh; }
+
+  .sidebar {
+    width: 248px; flex: 0 0 248px;
+    background: var(--bg-sidebar); border-right: 1px solid var(--border);
+    padding: 16px 12px; display: flex; flex-direction: column; gap: 16px;
+    position: sticky; top: 0; height: 100vh; overflow-y: auto; z-index: 30;
+  }
+  .brand { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px; gap: 8px; }
+  .brand-title { font-weight: 600; font-size: 14px; }
+  .brand-sub { font-size: 11.5px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+  .live-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: #2da060;
+    display: inline-block; flex: 0 0 auto;
+  }
+
+  .nav-label {
+    font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--text-faint);
+    padding: 0 8px; margin-bottom: 4px;
+  }
+  .nav-list { display: flex; flex-direction: column; gap: 2px; }
+  .nav-btn {
+    width: 100%; border: 0; text-align: left;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 9px; border-radius: 6px; font-size: 13.5px;
+    color: var(--text); background: transparent;
+  }
+  .nav-btn:hover { background: var(--bg-hover); }
+  .nav-btn.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+  .nav-meta { font-size: 11.5px; color: var(--text-muted); font-family: var(--font-mono); }
+
+  .sidebar-palette {
+    padding: 8px 6px 0; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .sw-row { display: flex; gap: 4px; flex-wrap: wrap; }
+  .sw-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 6px; border-radius: 4px; font-size: 11px;
+    font-family: var(--font-mono); background: var(--bg-subtle); border: 1px solid var(--border);
+  }
+  .sw-dot { width: 9px; height: 9px; border-radius: 2px; border: 1px solid rgba(0,0,0,0.18); }
+
+  .sidebar-links {
+    margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .ext-link {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 8px; border-radius: 6px; text-decoration: none;
+    font-size: 12.5px; color: var(--text-muted);
+  }
+  .ext-link:hover { background: var(--bg-hover); color: var(--text); }
+
+  .main { flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-x: hidden; display: flex; flex-direction: column; }
+  .panel { display: none; flex: 1 1 auto; min-width: 0; }
+  .panel.is-active { display: block; }
+  .panel-frame.is-active { display: flex; flex-direction: column; height: 100vh; }
+
+  .canvas { max-width: 980px; width: 100%; margin: 0 auto; padding: 38px 36px 88px; }
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
+  .page-head > div:first-child { flex: 1 1 260px; min-width: 0; max-width: 100%; }
+  .page-title { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 8px; overflow-wrap: anywhere; }
+  .meta-row {
+    display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+    font-size: 12.5px; color: var(--text-muted); margin-bottom: 10px;
+  }
+  .meta-pill {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--bg-subtle); padding: 2px 8px; border-radius: 4px;
+    border: 1px solid var(--border); max-width: 100%; overflow-wrap: anywhere;
+  }
+  .meta-pill.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+  .meta-pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+  .meta-pill.err { background: var(--err-bg); color: var(--err-fg); border-color: transparent; }
+
+  .hero-grid {
+    display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+    gap: 28px; align-items: start; margin-bottom: 34px;
+  }
+  .hero-grid.is-landscape { grid-template-columns: minmax(0, 1.25fr) minmax(260px, 0.9fr); }
+
+  .video-card {
+    background: #0d0d0d; border-radius: 10px; overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .video-card video {
+    display: block; width: 100%; height: auto; max-height: 540px; background: #000;
+  }
+  .video-cap {
+    background: var(--bg-sidebar); color: var(--text-muted);
+    padding: 9px 12px; font-size: 12px;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .section-box {
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px 18px; background: var(--bg);
+  }
+  .section-box h2 { font-size: 14.5px; font-weight: 600; margin: 0 0 6px; }
+  .section-box p { margin: 0 0 12px; color: var(--text-muted); font-size: 13px; }
+
+  .stage-list { display: flex; flex-direction: column; gap: 8px; }
+  .stage-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px;
+    background: var(--bg-sidebar);
+  }
+  .stage-row strong { display: block; font-size: 13.5px; font-weight: 600; }
+  .stage-row span { font-size: 12px; color: var(--text-muted); }
+
+  .render-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+    padding: 11px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--bg-sidebar);
+  }
+  .render-status { font-size: 12.5px; color: var(--text-muted); font-family: var(--font-mono); }
+
+  .sub-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 12px; margin: 30px 0 12px; padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sub-head h2 { font-size: 16px; font-weight: 600; margin: 0; }
+  .sub-head span { font-size: 12px; color: var(--text-muted); }
+
+  .media-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 14px;
+  }
+  .media-tile {
+    border: 1px solid var(--border); border-radius: var(--radius);
+    overflow: hidden; background: var(--bg);
+  }
+  .media-tile img { display: block; width: 100%; height: auto; background: #111; }
+  .media-tile button.img-btn {
+    border: 0; padding: 0; width: 100%; display: block; border-radius: 0;
+  }
+  .media-tile figcaption {
+    padding: 7px 10px; font-size: 12px; color: var(--text-muted);
+    display: flex; justify-content: space-between; gap: 8px;
+  }
+
+  .sheet-img {
+    width: 100%; height: auto; display: block; border-radius: var(--radius);
+    border: 1px solid var(--border); background: #111;
+  }
+
+  .studio-frame { width: 100%; flex: 1 1 auto; border: 0; background: var(--bg); }
+
+  .mobile-bar {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 14px; background: var(--bg-sidebar);
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 40;
+  }
+  .mobile-bar strong {
+    min-width: 0; flex: 1 1 auto; text-align: center;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .lightbox {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82);
+    display: none; align-items: center; justify-content: center;
+    padding: 24px; z-index: 100;
+  }
+  .lightbox.is-open { display: flex; }
+  .lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 20px 60px rgba(0,0,0,0.5); }
+  .lightbox-close {
+    position: fixed; top: 18px; right: 20px; background: #1f1f1f; color: #fff;
+    border: 1px solid rgba(255,255,255,0.25);
+  }
+
+  .toast {
+    position: fixed; bottom: 20px; right: 22px; background: var(--text); color: var(--bg);
+    padding: 9px 14px; border-radius: 7px; font-size: 13px;
+    opacity: 0; pointer-events: none; transition: opacity 160ms ease; z-index: 90;
+  }
+  .toast.is-shown { opacity: 1; }
+
+  @media (max-width: 860px) {
+    .mobile-bar { display: flex; }
+    .sidebar {
+      position: fixed; left: 0; top: 0; bottom: 0;
+      transform: translateX(-100%); transition: transform 180ms ease;
+    }
+    .sidebar.is-open { transform: translateX(0); box-shadow: 0 12px 40px rgba(0,0,0,0.25); }
+    .canvas { padding: 20px 16px 64px; }
+    .page-title { font-size: 22px; }
+    .hero-grid, .hero-grid.is-landscape { grid-template-columns: minmax(0, 1fr); }
+    .video-card video { max-height: 480px; }
+    .panel-frame.is-active { height: calc(100vh - 48px); }
+  }
+</style>
+</head>
+<body>
+<header class="mobile-bar">
+  <button type="button" id="m-menu" aria-label="Toggle studio navigation">Menu</button>
+  <strong id="m-title" style="font-size:14px;">Video Cortex Studio</strong>
+  <button type="button" id="m-theme">Dark</button>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Studio navigation">
+    <div class="brand">
+      <div>
+        <div class="brand-title">Video Cortex Studio</div>
+        <div class="brand-sub"><span class="live-dot" id="live-dot"></span><span id="live-lbl">Live Vulkan + CUDA</span></div>
+      </div>
+      <button type="button" id="theme-btn">Dark</button>
+    </div>
+
+    <div>
+      <div class="nav-label">Production Pipeline</div>
+      <nav class="nav-list">
+        <button type="button" class="nav-btn is-active" data-tab="overview">
+          <span>Showcase &amp; Render</span>
+          <span class="nav-meta" id="nav-mp4-meta">MP4</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="moodboard">
+          <span>1. Moodboard Studio</span>
+          <span class="nav-meta" id="nav-mb-meta">—</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="storyboard">
+          <span>2. Storyboard Studio</span>
+          <span class="nav-meta" id="nav-sb-meta">—</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="looks">
+          <span>Looks &amp; Transitions</span>
+          <span class="nav-meta">16 / 21</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="sidebar-palette" id="sb-palette-box" style="display:none;">
+      <div class="nav-label" style="padding:0;margin:0;display:flex;justify-content:space-between;">
+        <span>Synced Palette</span>
+        <span id="sb-look-lbl" style="text-transform:none;font-family:var(--font-mono);"></span>
+      </div>
+      <div class="sw-row" id="sb-palette-swatches"></div>
+    </div>
+
+    <div class="sidebar-links">
+      <div class="nav-label" style="padding:0 8px;">Direct Full-Page Links</div>
+      <a class="ext-link" id="link-mb" href="/moodboard/index.html" target="_blank" rel="noopener"><span>Moodboard Studio</span><span>↗</span></a>
+      <a class="ext-link" id="link-sb" href="/storyboard/index.html" target="_blank" rel="noopener"><span>Storyboard Studio</span><span>↗</span></a>
+      <a class="ext-link" id="link-mp4" href="/cinema_v2.mp4" target="_blank" rel="noopener"><span>Download Rendered MP4</span><span>↗</span></a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section class="panel is-active" id="tab-overview">
+      <div class="canvas">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title" id="hub-title">Video Cortex — Production Studio</h1>
+            <div class="meta-row" id="hub-meta"></div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="btn-primary" id="render-btn">Render Film on GPU</button>
+          </div>
+        </div>
+
+        <div class="render-bar" id="render-bar" style="margin-bottom:22px;">
+          <span class="render-status" id="render-status-text">Ready — edits in Stage 1 Moodboard &amp; Stage 2 Storyboard apply live before render.</span>
+          <span class="meta-pill ok" id="qa-pill" style="display:none;"></span>
+        </div>
+
+        <div class="hero-grid" id="hero-grid">
+          <div class="video-card">
+            <video id="main-video" controls playsinline preload="metadata"></video>
+            <div class="video-cap">
+              <span id="video-cap-left">Rendered Film</span>
+              <span id="video-cap-right"></span>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="section-box">
+              <h2>Interactive Pre-Production &amp; Direction</h2>
+              <p>Curate lighting, characters, sets, and look specimens in Stage 1, lock per-scene framing and A/V transitions in Stage 2, then render straight on headless Vulkan + CUDA.</p>
+              <div class="stage-list">
+                <div class="stage-row">
+                  <div>
+                    <strong>Stage 1 · Pre-Production Moodboard</strong>
+                    <span>Multi-gallery curation, live palette sync, GPU Look Specimens on Hero plate</span>
+                  </div>
+                  <button type="button" data-jump="moodboard">Open</button>
+                </div>
+                <div class="stage-row">
+                  <div>
+                    <strong>Stage 2 · Storyboard &amp; Direction</strong>
+                    <span>Entry/Hero/Exit keyframes, Side-Peek Film Look, 21 GPU transitions &amp; Audio DSP</span>
+                  </div>
+                  <button type="button" data-jump="storyboard">Open</button>
+                </div>
+                <div class="stage-row">
+                  <div>
+                    <strong>Vizvim Film Looks &amp; Transitions</strong>
+                    <span>16 looks, 11 photochemical stocks, AgX/OpenDRT, 21 dual-frame transitions</span>
+                  </div>
+                  <button type="button" data-jump="looks">Inspect</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-box" id="hero-spec-box" style="display:none;">
+              <h2>Hero Reference — Live GPU Look Specimens</h2>
+              <p>Rendered directly on Stage 1’s Hero plate via <code>video-cortex preview-looks --image</code>.</p>
+              <button type="button" style="border:0;padding:0;width:100%;display:block;" id="hero-spec-zoom">
+                <img class="sheet-img" id="hero-spec-img" alt="Hero GPU Look Specimens" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="trans-section" style="display:none;">
+          <div class="sub-head">
+            <h2>GPU Transition Midpoint Frames</h2>
+            <span>Dual-frame Vulkan WGSL shader + coupled stereo Foley &amp; DSP</span>
+          </div>
+          <div class="media-grid" id="trans-grid"></div>
+        </div>
+
+        <div id="qa-section" style="display:none;">
+          <div class="sub-head">
+            <h2>Broadcast QA Contact Sheet</h2>
+            <span id="qa-sub">Automated decode, loudness &amp; black-frame verification</span>
+          </div>
+          <button type="button" style="border:0;padding:0;width:100%;display:block;" id="qa-zoom">
+            <img class="sheet-img" id="qa-sheet-img" alt="Broadcast QA Contact Sheet" />
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel panel-frame" id="tab-moodboard">
+      <iframe class="studio-frame" id="frame-moodboard" title="Stage 1 Visual Moodboard Studio"></iframe>
+    </section>
+
+    <section class="panel panel-frame" id="tab-storyboard">
+      <iframe class="studio-frame" id="frame-storyboard" title="Stage 2 Visual Storyboard Studio"></iframe>
+    </section>
+
+    <section class="panel" id="tab-looks">
+      <div class="canvas">
+        <h1 class="page-title">Vizvim Film Looks &amp; GPU Transitions</h1>
+        <p style="color:var(--text-muted);margin:0 0 22px;">16 curated photochemical/AgX looks (11 digitized Kodak/Eastman/Ektachrome/Noir/Bleach/Two-Strip/Agfa stocks + quarter-res red-layer halation + 24fps RMS dye grain) and 21 GPU dual-frame transitions.</p>
+        <div id="looks-sheet-wrap" style="display:none;margin-bottom:28px;">
+          <div class="sub-head"><h2>12-Look Vizvim Specimen Contact Sheet</h2><span>Click to zoom</span></div>
+          <button type="button" style="border:0;padding:0;width:100%;display:block;" id="looks-zoom">
+            <img class="sheet-img" id="looks-sheet-img" alt="Vizvim Film Looks Contact Sheet" />
+          </button>
+        </div>
+        <div id="looks-hero-wrap" style="display:none;">
+          <div class="sub-head"><h2>Stage 1 Hero Reference Look Sheet</h2><span>Live updated when you switch Hero pin</span></div>
+          <img class="sheet-img" id="looks-hero-img" alt="Hero Reference Look Specimens" />
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
+  <button type="button" class="lightbox-close" id="lightbox-close">Close (Esc)</button>
+  <img id="lightbox-img" alt="Enlarged preview" />
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
+
+(function () {
+  let PROJ = window.__STUDIO_PROJECT__ || {};
+  const loadedFrames = { moodboard: false, storyboard: false };
+
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("is-shown");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("is-shown"), 2600);
+  }
+
+  function openLightbox(src) {
+    if (!src) return;
+    document.getElementById("lightbox-img").src = src;
+    document.getElementById("lightbox").classList.add("is-open");
+  }
+  function closeLightbox() {
+    document.getElementById("lightbox").classList.remove("is-open");
+  }
+  document.getElementById("lightbox-close").addEventListener("click", closeLightbox);
+  document.getElementById("lightbox").addEventListener("click", (e) => {
+    if (e.target.id === "lightbox") closeLightbox();
+  });
+
+  function switchTab(tab) {
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === tab));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("is-active", p.id === `tab-${tab}`));
+    document.getElementById("sidebar").classList.remove("is-open");
+    if (tab === "moodboard" && !loadedFrames.moodboard && PROJ.moodboard_url) {
+      document.getElementById("frame-moodboard").src = PROJ.moodboard_url;
+      loadedFrames.moodboard = true;
+    }
+    if (tab === "storyboard" && !loadedFrames.storyboard && PROJ.storyboard_url) {
+      document.getElementById("frame-storyboard").src = PROJ.storyboard_url;
+      loadedFrames.storyboard = true;
+    }
+  }
+
+  document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+  document.querySelectorAll("[data-jump]").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.jump)));
+
+  function renderPalette(palette, look) {
+    const box = document.getElementById("sb-palette-box");
+    const row = document.getElementById("sb-palette-swatches");
+    const lbl = document.getElementById("sb-look-lbl");
+    if (!Array.isArray(palette) || !palette.length) {
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "flex";
+    lbl.textContent = look || "";
+    row.innerHTML = palette.map((hx) => (
+      `<span class="sw-chip"><span class="sw-dot" style="background:${hx};"></span>${hx}</span>`
+    )).join("");
+  }
+
+  function renderProject(p) {
+    PROJ = p;
+    document.getElementById("hub-title").textContent = p.title || "Video Cortex — Production Studio";
+    document.getElementById("m-title").textContent = p.title || "Video Cortex Studio";
+    document.getElementById("nav-mb-meta").textContent = p.moodboard_count ? `${p.moodboard_count} pins` : "—";
+    document.getElementById("nav-sb-meta").textContent = p.storyboard_scenes ? `${p.storyboard_scenes} scenes` : "—";
+
+    const meta = [];
+    if (p.resolution) meta.push(`<span class="meta-pill">${p.resolution} · ${p.fps || 30}fps</span>`);
+    if (p.engine_badge) meta.push(`<span class="meta-pill">${p.engine_badge}</span>`);
+    if (p.voice_badge) meta.push(`<span class="meta-pill ok">${p.voice_badge}</span>`);
+    if (p.selected_look) meta.push(`<span class="meta-pill">Look: ${p.selected_look}</span>`);
+    document.getElementById("hub-meta").innerHTML = meta.join("");
+
+    const heroGrid = document.getElementById("hero-grid");
+    if (p.is_landscape) heroGrid.classList.add("is-landscape");
+    else heroGrid.classList.remove("is-landscape");
+
+    const vid = document.getElementById("main-video");
+    if (p.video_url) {
+      const bust = p.video_bust ? `${p.video_url}?t=${p.video_bust}` : p.video_url;
+      if (vid.getAttribute("data-src") !== bust) {
+        vid.setAttribute("data-src", bust);
+        vid.src = bust;
+      }
+      if (p.poster_url) vid.poster = p.poster_url;
+      document.getElementById("video-cap-left").textContent = p.video_label || p.video_url.replace(/^\//, "");
+      document.getElementById("video-cap-right").textContent = p.video_sub || "";
+      document.getElementById("link-mp4").href = p.video_url;
+    }
+
+    if (p.moodboard_url) document.getElementById("link-mb").href = p.moodboard_url;
+    if (p.storyboard_url) document.getElementById("link-sb").href = p.storyboard_url;
+
+    const qaPill = document.getElementById("qa-pill");
+    if (p.qa && p.qa.decode_ok) {
+      qaPill.style.display = "inline-block";
+      qaPill.className = p.qa.pass === false ? "meta-pill warn" : "meta-pill ok";
+      const mean = (p.qa.audio && p.qa.audio.mean_volume_db != null)
+        ? `${p.qa.audio.mean_volume_db} dB`
+        : (p.qa.mean_volume_db != null ? `${p.qa.mean_volume_db} dB` : "audio ok");
+      qaPill.textContent = `${p.qa.pass === false ? "QA WARN" : "QA PASS"} · ${mean}`;
+    }
+
+    if (p.hero_looks_url) {
+      const src = p.hero_looks_url + (p.looks_bust ? `?t=${p.looks_bust}` : "");
+      document.getElementById("hero-spec-box").style.display = "block";
+      document.getElementById("hero-spec-img").src = src;
+      document.getElementById("hero-spec-zoom").onclick = () => openLightbox(src);
+      document.getElementById("looks-hero-wrap").style.display = "block";
+      document.getElementById("looks-hero-img").src = src;
+    }
+    if (p.looks_sheet_url) {
+      document.getElementById("looks-sheet-wrap").style.display = "block";
+      document.getElementById("looks-sheet-img").src = p.looks_sheet_url;
+      document.getElementById("looks-zoom").onclick = () => openLightbox(p.looks_sheet_url);
+    }
+    if (p.qa_sheet_url) {
+      const qsrc = p.qa_sheet_url + (p.video_bust ? `?t=${p.video_bust}` : "");
+      document.getElementById("qa-section").style.display = "block";
+      document.getElementById("qa-sheet-img").src = qsrc;
+      document.getElementById("qa-zoom").onclick = () => openLightbox(qsrc);
+    }
+    if (Array.isArray(p.transitions) && p.transitions.length) {
+      document.getElementById("trans-section").style.display = "block";
+      const tg = document.getElementById("trans-grid");
+      tg.innerHTML = p.transitions.map((t) => (
+        `<figure class="media-tile">` +
+        `<button type="button" class="img-btn" data-zoom="${t.url}"><img src="${t.url}" alt="${t.label}" loading="lazy" /></button>` +
+        `<figcaption><strong>${t.label}</strong><span>${t.meta || ""}</span></figcaption>` +
+        `</figure>`
+      )).join("");
+      tg.querySelectorAll("[data-zoom]").forEach((btn) => {
+        btn.addEventListener("click", () => openLightbox(btn.dataset.zoom));
+      });
+    }
+
+    renderPalette(p.palette, p.selected_look);
+  }
+
+  // Live 1-click GPU Render trigger + polling
+  let renderPollTimer = null;
+  async function pollRender() {
+    try {
+      const res = await fetch("/api/render/status");
+      if (!res.ok) return;
+      const st = await res.json();
+      const txt = document.getElementById("render-status-text");
+      const btn = document.getElementById("render-btn");
+      if (st.state === "running") {
+        btn.disabled = true;
+        btn.textContent = "Rendering on GPU...";
+        txt.textContent = `Vulkan NVENC render in progress (${st.elapsed_sec.toFixed(1)}s) — ${st.ir_name || ""}`;
+        renderPollTimer = setTimeout(pollRender, 900);
+      } else if (st.state === "done") {
+        btn.disabled = false;
+        btn.textContent = "Render Film on GPU";
+        txt.textContent = `Render complete in ${st.elapsed_sec.toFixed(2)}s (${st.render_fps || "GPU"} fps) · ${st.summary || ""}`;
+        const pr = await fetch("/api/project");
+        if (pr.ok) renderProject(await pr.json());
+        toast("Render complete — video updated");
+      } else if (st.state === "error") {
+        btn.disabled = false;
+        btn.textContent = "Render Film on GPU";
+        txt.textContent = `Render error: ${st.error || "check server logs"}`;
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById("render-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("render-btn");
+    btn.disabled = true;
+    btn.textContent = "Starting GPU Render...";
+    try {
+      const res = await fetch("/api/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (!res.ok) {
+        btn.disabled = false;
+        btn.textContent = "Render Film on GPU";
+        toast("Render start failed: " + (await res.text()));
+        return;
+      }
+      toast("Started headless Vulkan NVENC render");
+      clearTimeout(renderPollTimer);
+      renderPollTimer = setTimeout(pollRender, 500);
+    } catch (_) {
+      btn.disabled = false;
+      btn.textContent = "Render Film on GPU";
+      toast("Studio server unreachable");
+    }
+  });
+
+  // Live Moodboard sync (from iframe postMessage or BroadcastChannel)
+  function onMoodboardSync(payload) {
+    if (!payload) return;
+    if (Array.isArray(payload.palette)) renderPalette(payload.palette, payload.selected_look);
+    if (payload.kept_count != null) document.getElementById("nav-mb-meta").textContent = `${payload.kept_count} pins`;
+    if (payload.look_specimens_url) {
+      const src = payload.look_specimens_url + `?t=${Date.now()}`;
+      document.getElementById("hero-spec-img").src = src;
+      document.getElementById("looks-hero-img").src = src;
+    }
+  }
+  window.addEventListener("message", (ev) => {
+    if (ev.data && ev.data.type === "vc:moodboard_sync") onMoodboardSync(ev.data.payload);
+  });
+  if (typeof BroadcastChannel !== "undefined") {
+    const ch = new BroadcastChannel("video_cortex_sync");
+    ch.addEventListener("message", (ev) => {
+      if (ev.data && ev.data.type === "vc:moodboard_sync") onMoodboardSync(ev.data.payload);
+    });
+  }
+
+  const toggleTheme = () => {
+    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const lbl = next === "dark" ? "Light" : "Dark";
+    document.getElementById("theme-btn").textContent = lbl;
+    document.getElementById("m-theme").textContent = lbl;
+  };
+  document.getElementById("theme-btn").addEventListener("click", toggleTheme);
+  document.getElementById("m-theme").addEventListener("click", toggleTheme);
+  document.getElementById("m-menu").addEventListener("click", () => {
+    document.getElementById("sidebar").classList.toggle("is-open");
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeLightbox();
+  });
+
+  renderProject(PROJ);
+})();
+</script>
+</body>
+</html>

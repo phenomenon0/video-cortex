@@ -10,7 +10,7 @@ Never try to replace After Effects with one monolithic prompt. Direct every film
 ## Required Production Stages
 
 0. **Capability Discovery (MCP + CLI — NEVER fly blind!)**
-   - If the `video-cortex` MCP server (`video-cortex mcp`) is connected, call `vc_catalog`, `vc_curate_moodboard`, `vc_preview_looks`, `vc_validate`, `vc_storyboard`, `vc_render`, and `vc_qa` directly.
+   - If the `video-cortex` MCP server (`video-cortex mcp`) is connected, call `vc_catalog`, `vc_curate_moodboard`, `vc_preview_looks`, `vc_voice_cast`, `vc_validate`, `vc_storyboard`, `vc_render`, and `vc_qa` directly (10 coarse studio tools).
    - Via CLI, always run `video-cortex catalog --json` before picking looks, film stocks, transitions, or Foley SFX.
 
 1. **Stage 1: Collaborative Pre-Production Moodboard (BEFORE Writing Scenes!)**
@@ -39,7 +39,7 @@ Never try to replace After Effects with one monolithic prompt. Direct every film
 
 3. **Multi-Voice Script & Alignment (`skills/script-and-voice`)**
    - Author the multi-character script JSON with inline Fish S2 Pro prosody tags (`[warm documentary tone]`, `[measured pause]`, `[low dramatic voice]`, `[emphasis]`).
-   - Run `python3 plugin/tools/voice_cast.py` against `fish-s2-cli` (zero-shot voice cloning per character) to generate `voice_tracks.json` and estimated word cues in `timeline.json` (optionally refine with Whisper forced alignment).
+   - Run `python3 plugin/tools/voice_cast.py --script cast.json --out-dir /var/tmp/vc-voice` (or call MCP `vc_voice_cast`) — runs **single-load pure-CUDA Fish S2 Pro batch AR + DAC** (loading 8.7 GiB weights once across all scenes!) and detects real vocal RMS onset/offset bounds to generate `voice_tracks.json` and `timeline.json`.
    - Never hardcode arbitrary frame timings when word cues exist — anchor reveals, rack-focus pulls, and physical Foley hits to `wordFrame()` / `wordSec()`.
 
 4. **2.5D/3D Cinema Choreography, Grading & A/V Transitions (`skills/scene-choreographer`)**
@@ -58,12 +58,9 @@ Never try to replace After Effects with one monolithic prompt. Direct every film
        --preview-width 640 \
        --frames-per-scene 3
      ```
-   - Inspect `/var/tmp/video-cortex-storyboard/storyboard_sheet.png` directly AND optionally launch the live direction studio:
+   - Inspect `/var/tmp/video-cortex-storyboard/storyboard_sheet.png` directly AND optionally launch the unified live Production Studio (Stage 1 Moodboard + Stage 2 Storyboard + live GPU Look Specimens + 1-click NVENC Render):
      ```bash
-     python3 plugin/tools/storyboard_server.py \
-       --ir film.json \
-       --out-dir /var/tmp/video-cortex-storyboard \
-       --port 8765
+     video-cortex studio --project-dir /var/tmp/vc-project --ir film.json --port 8798
      ```
    - Present the storyboard to the user so they can preview Entry/Hero/Exit frames, check safe zones, adjust framing/FOV/rack-focus/pacing/transitions, mark scenes `approved` or `revise`, and write per-scene `director_notes`.
    - Apply exported direction overrides deterministically:

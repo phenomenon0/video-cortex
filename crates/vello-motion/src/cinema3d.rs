@@ -200,9 +200,23 @@ pub struct PostFxConfig {
     /// Subtle radial lens chromatic aberration in `[0.0, 1.0]`.
     #[serde(default = "default_zero")]
     pub chromatic_aberration: AnimValue,
+    /// Depth-based Screen-Space Contact Ambient Occlusion strength (`0.0` = off, `0.45` = natural contact shadows).
+    #[serde(default = "default_ssao_strength")]
+    pub ssao_strength: f64,
+    /// Depth-based Contact SSAO sampling radius in world units (default `0.28`).
+    #[serde(default = "default_ssao_radius")]
+    pub ssao_radius: f64,
     /// Optional Cinema Grade, Vizvim Film Stock, AgX/OpenDRT, `.cube` 3D LUT, VHS, & Editorial config.
     #[serde(default)]
     pub grade: Option<crate::grade::CinemaGradeConfig>,
+}
+
+fn default_ssao_strength() -> f64 {
+    0.42
+}
+
+fn default_ssao_radius() -> f64 {
+    0.28
 }
 
 impl Default for PostFxConfig {
@@ -220,6 +234,8 @@ impl Default for PostFxConfig {
             saturation: default_one(),
             warmth: AnimValue::Constant(0.08),
             chromatic_aberration: AnimValue::Constant(0.08),
+            ssao_strength: default_ssao_strength(),
+            ssao_radius: default_ssao_radius(),
             grade: None,
         }
     }
@@ -455,6 +471,16 @@ pub struct CinemaConfig {
     pub fog_color: Option<ColorTrack>,
     #[serde(default)]
     pub fog_density: f64,
+    /// Optional equirectangular environment HDRI / studio reflection map (`procedural://hdri_workshop`, `asset://...`, or image path).
+    #[serde(default)]
+    pub env_hdri: Option<String>,
+    /// Environment IBL reflection intensity multiplier (default `1.0`).
+    #[serde(default = "default_env_intensity")]
+    pub env_intensity: f64,
+}
+
+fn default_env_intensity() -> f64 {
+    1.0
 }
 
 impl Default for CinemaConfig {
@@ -468,6 +494,8 @@ impl Default for CinemaConfig {
             ambient_strength: default_ambient_strength(),
             fog_color: None,
             fog_density: 0.0,
+            env_hdri: None,
+            env_intensity: default_env_intensity(),
         }
     }
 }
@@ -884,7 +912,8 @@ pub fn build_cylinder_mesh(radius: f32, height: f32, segments: u32) -> MeshData 
 }
 
 /// Build a 3D mechanical clutch plate / slotted metallic annulus lying in the XY plane
-/// (facing +Z, centered at origin) with a real hollow center bore and optional radial spoke slots.
+/// (facing +Z, centered at origin) with a real hollow center bore, planar radial UVs for
+/// lathe-turned PBR maps, chamfered edge bevels, and optional radial spoke slots.
 pub fn build_slotted_disc_mesh(
     outer_radius: f32,
     inner_radius: f32,
@@ -896,24 +925,31 @@ pub fn build_slotted_disc_mesh(
     let r_out = outer_radius.max(0.05);
     let r_in = inner_radius.clamp(0.02, r_out * 0.88);
     let hz = thickness.max(0.01) * 0.5;
+    let bev_r = (thickness * 0.24).min((r_out - r_in) * 0.08);
+    let bev_z = (thickness * 0.20).min(hz * 0.42);
     let mid_r_lo = r_in + (r_out - r_in) * 0.22;
     let mid_r_hi = r_in + (r_out - r_in) * 0.68;
 
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
-    let push_quad = |verts: &mut Vec<Vertex3D>,
-                     idxs: &mut Vec<u32>,
-                     p0: [f32; 3],
-                     p1: [f32; 3],
-                     p2: [f32; 3],
-                     p3: [f32; 3],
-                     n: [f32; 3]| {
+    let radial_uv = |p: [f32; 3]| -> [f32; 2] {
+        [0.5 + 0.5 * (p[0] / r_out), 0.5 - 0.5 * (p[1] / r_out)]
+    };
+
+    let push_quad_uv = |verts: &mut Vec<Vertex3D>,
+                        idxs: &mut Vec<u32>,
+                        p: [[f32; 3]; 4],
+                        n: [[f32; 3]; 4],
+                        uv: [[f32; 2]; 4]| {
         let base = verts.len() as u32;
-        verts.push(Vertex3D { pos: p0, normal: n, uv: [0.0, 0.0] });
-        verts.push(Vertex3D { pos: p1, normal: n, uv: [1.0, 0.0] });
-        verts.push(Vertex3D { pos: p2, normal: n, uv: [1.0, 1.0] });
-        verts.push(Vertex3D { pos: p3, normal: n, uv: [0.0, 1.0] });
+        for k in 0..4 {
+            verts.push(Vertex3D {
+                pos: p[k],
+                normal: n[k],
+                uv: uv[k],
+            });
+        }
         idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     };
 
@@ -922,65 +958,157 @@ pub fn build_slotted_disc_mesh(
                             r0: f32,
                             r1: f32,
                             a0: f32,
-                            a1: f32| {
+                            a1: f32,
+                            bevel_outer: bool,
+                            bevel_inner: bool| {
         let (s0, c0) = a0.sin_cos();
         let (s1, c1) = a1.sin_cos();
-        // Front (+Z)
-        push_quad(
+        let u0 = a0 / TAU;
+        let u1 = a1 / TAU;
+        let r0_face = if bevel_inner { (r0 + bev_r).min(r1 - 1e-4) } else { r0 };
+        let r1_face = if bevel_outer { (r1 - bev_r).max(r0_face + 1e-4) } else { r1 };
+        let hz_wall = if bevel_outer || bevel_inner { hz - bev_z } else { hz };
+
+        // Front (+Z) with planar radial UVs
+        let fp = [
+            [r0_face * c0, r0_face * s0, hz],
+            [r1_face * c0, r1_face * s0, hz],
+            [r1_face * c1, r1_face * s1, hz],
+            [r0_face * c1, r0_face * s1, hz],
+        ];
+        push_quad_uv(
             verts,
             idxs,
-            [r0 * c0, r0 * s0, hz],
-            [r1 * c0, r1 * s0, hz],
-            [r1 * c1, r1 * s1, hz],
-            [r0 * c1, r0 * s1, hz],
-            [0.0, 0.0, 1.0],
+            fp,
+            [[0.0, 0.0, 1.0]; 4],
+            [radial_uv(fp[0]), radial_uv(fp[1]), radial_uv(fp[2]), radial_uv(fp[3])],
         );
-        // Back (-Z)
-        push_quad(
+
+        // Back (-Z) with planar radial UVs
+        let bp = [
+            [r0_face * c1, r0_face * s1, -hz],
+            [r1_face * c1, r1_face * s1, -hz],
+            [r1_face * c0, r1_face * s0, -hz],
+            [r0_face * c0, r0_face * s0, -hz],
+        ];
+        push_quad_uv(
             verts,
             idxs,
-            [r0 * c1, r0 * s1, -hz],
-            [r1 * c1, r1 * s1, -hz],
-            [r1 * c0, r1 * s0, -hz],
-            [r0 * c0, r0 * s0, -hz],
-            [0.0, 0.0, -1.0],
+            bp,
+            [[0.0, 0.0, -1.0]; 4],
+            [radial_uv(bp[0]), radial_uv(bp[1]), radial_uv(bp[2]), radial_uv(bp[3])],
         );
-        // Outer wall
-        let am = 0.5 * (a0 + a1);
-        let (sm, cm) = am.sin_cos();
-        push_quad(
+
+        // Outer wall + optional 45-deg chamfers (smooth cylindrical vertex normals!)
+        let z_out = if bevel_outer { hz_wall } else { hz };
+        push_quad_uv(
             verts,
             idxs,
-            [r1 * c0, r1 * s0, -hz],
-            [r1 * c0, r1 * s0, hz],
-            [r1 * c1, r1 * s1, hz],
-            [r1 * c1, r1 * s1, -hz],
-            [cm, sm, 0.0],
+            [
+                [r1 * c0, r1 * s0, -z_out],
+                [r1 * c0, r1 * s0, z_out],
+                [r1 * c1, r1 * s1, z_out],
+                [r1 * c1, r1 * s1, -z_out],
+            ],
+            [
+                [c0, s0, 0.0],
+                [c0, s0, 0.0],
+                [c1, s1, 0.0],
+                [c1, s1, 0.0],
+            ],
+            [[u0, 0.0], [u0, 1.0], [u1, 1.0], [u1, 0.0]],
         );
-        // Inner wall
-        push_quad(
+        if bevel_outer {
+            let k = std::f32::consts::FRAC_1_SQRT_2;
+            push_quad_uv(
+                verts,
+                idxs,
+                [
+                    [r1_face * c0, r1_face * s0, hz],
+                    [r1 * c0, r1 * s0, z_out],
+                    [r1 * c1, r1 * s1, z_out],
+                    [r1_face * c1, r1_face * s1, hz],
+                ],
+                [
+                    [c0 * k, s0 * k, k],
+                    [c0 * k, s0 * k, k],
+                    [c1 * k, s1 * k, k],
+                    [c1 * k, s1 * k, k],
+                ],
+                [[u0, 0.0], [u0, 0.2], [u1, 0.2], [u1, 0.0]],
+            );
+            push_quad_uv(
+                verts,
+                idxs,
+                [
+                    [r1 * c0, r1 * s0, -z_out],
+                    [r1_face * c0, r1_face * s0, -hz],
+                    [r1_face * c1, r1_face * s1, -hz],
+                    [r1 * c1, r1 * s1, -z_out],
+                ],
+                [
+                    [c0 * k, s0 * k, -k],
+                    [c0 * k, s0 * k, -k],
+                    [c1 * k, s1 * k, -k],
+                    [c1 * k, s1 * k, -k],
+                ],
+                [[u0, 0.8], [u0, 1.0], [u1, 1.0], [u1, 0.8]],
+            );
+        }
+
+        // Inner wall + optional chamfers
+        let z_in = if bevel_inner { hz_wall } else { hz };
+        push_quad_uv(
             verts,
             idxs,
-            [r0 * c1, r0 * s1, -hz],
-            [r0 * c1, r0 * s1, hz],
-            [r0 * c0, r0 * s0, hz],
-            [r0 * c0, r0 * s0, -hz],
-            [-cm, -sm, 0.0],
+            [
+                [r0 * c1, r0 * s1, -z_in],
+                [r0 * c1, r0 * s1, z_in],
+                [r0 * c0, r0 * s0, z_in],
+                [r0 * c0, r0 * s0, -z_in],
+            ],
+            [
+                [-c1, -s1, 0.0],
+                [-c1, -s1, 0.0],
+                [-c0, -s0, 0.0],
+                [-c0, -s0, 0.0],
+            ],
+            [[u1, 0.0], [u1, 1.0], [u0, 1.0], [u0, 0.0]],
         );
+        if bevel_inner {
+            let k = std::f32::consts::FRAC_1_SQRT_2;
+            push_quad_uv(
+                verts,
+                idxs,
+                [
+                    [r0 * c1, r0 * s1, z_in],
+                    [r0_face * c1, r0_face * s1, hz],
+                    [r0_face * c0, r0_face * s0, hz],
+                    [r0 * c0, r0 * s0, z_in],
+                ],
+                [
+                    [-c1 * k, -s1 * k, k],
+                    [-c1 * k, -s1 * k, k],
+                    [-c0 * k, -s0 * k, k],
+                    [-c0 * k, -s0 * k, k],
+                ],
+                [[u1, 0.0], [u1, 0.2], [u0, 0.2], [u0, 0.0]],
+            );
+        }
     };
 
     for i in 0..segs {
         let a0 = (i as f32 / segs as f32) * TAU;
         let a1 = ((i + 1) as f32 / segs as f32) * TAU;
         if slots == 0 {
-            push_ring_sector(&mut vertices, &mut indices, r_in, r_out, a0, a1);
+            push_ring_sector(&mut vertices, &mut indices, r_in, r_out, a0, a1, true, true);
         } else {
             // Solid inner hub + solid outer friction ring + slotted middle spoke ring
-            push_ring_sector(&mut vertices, &mut indices, r_in, mid_r_lo, a0, a1);
-            push_ring_sector(&mut vertices, &mut indices, mid_r_hi, r_out, a0, a1);
+            push_ring_sector(&mut vertices, &mut indices, r_in, mid_r_lo, a0, a1, false, true);
+            push_ring_sector(&mut vertices, &mut indices, mid_r_hi, r_out, a0, a1, true, false);
             let slot_phase = (((i as f32 + 0.5) / segs as f32) * (slots as f32)).fract();
             if slot_phase < 0.42 {
-                push_ring_sector(&mut vertices, &mut indices, mid_r_lo, mid_r_hi, a0, a1);
+                push_ring_sector(&mut vertices, &mut indices, mid_r_lo, mid_r_hi, a0, a1, false, false);
             }
         }
     }
@@ -988,7 +1116,7 @@ pub fn build_slotted_disc_mesh(
     MeshData { vertices, indices }
 }
 
-/// Build a 3D toothed gear lying in the XY plane.
+/// Build a watertight 3D toothed gear lying in the XY plane with planar radial UVs & tooth flanks.
 pub fn build_gear_mesh(outer_radius: f32, inner_radius: f32, thickness: f32, teeth: u32) -> MeshData {
     let t = teeth.clamp(6, 48);
     let segs = t * 4;
@@ -999,25 +1127,36 @@ pub fn build_gear_mesh(outer_radius: f32, inner_radius: f32, thickness: f32, tee
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
+    let radial_uv = |p: [f32; 3]| -> [f32; 2] {
+        [0.5 + 0.5 * (p[0] / r_tip), 0.5 - 0.5 * (p[1] / r_tip)]
+    };
+
     let push_quad = |verts: &mut Vec<Vertex3D>,
                      idxs: &mut Vec<u32>,
                      p0: [f32; 3],
                      p1: [f32; 3],
                      p2: [f32; 3],
                      p3: [f32; 3],
-                     n: [f32; 3]| {
+                     n: [f32; 3],
+                     use_radial: bool| {
         let base = verts.len() as u32;
-        verts.push(Vertex3D { pos: p0, normal: n, uv: [0.0, 0.0] });
-        verts.push(Vertex3D { pos: p1, normal: n, uv: [1.0, 0.0] });
-        verts.push(Vertex3D { pos: p2, normal: n, uv: [1.0, 1.0] });
-        verts.push(Vertex3D { pos: p3, normal: n, uv: [0.0, 1.0] });
+        let uvs = if use_radial {
+            [radial_uv(p0), radial_uv(p1), radial_uv(p2), radial_uv(p3)]
+        } else {
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+        };
+        verts.push(Vertex3D { pos: p0, normal: n, uv: uvs[0] });
+        verts.push(Vertex3D { pos: p1, normal: n, uv: uvs[1] });
+        verts.push(Vertex3D { pos: p2, normal: n, uv: uvs[2] });
+        verts.push(Vertex3D { pos: p3, normal: n, uv: uvs[3] });
         idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     };
 
     for i in 0..segs {
         let a0 = (i as f32 / segs as f32) * TAU;
         let a1 = ((i + 1) as f32 / segs as f32) * TAU;
-        let r_o = if (i % 4) < 2 { r_tip } else { r_root };
+        let is_tip = (i % 4) < 2;
+        let r_o = if is_tip { r_tip } else { r_root };
         let (s0, c0) = a0.sin_cos();
         let (s1, c1) = a1.sin_cos();
         let am = 0.5 * (a0 + a1);
@@ -1031,6 +1170,7 @@ pub fn build_gear_mesh(outer_radius: f32, inner_radius: f32, thickness: f32, tee
             [r_o * c1, r_o * s1, hz],
             [r_in * c1, r_in * s1, hz],
             [0.0, 0.0, 1.0],
+            true,
         );
         push_quad(
             &mut vertices,
@@ -1040,6 +1180,7 @@ pub fn build_gear_mesh(outer_radius: f32, inner_radius: f32, thickness: f32, tee
             [r_o * c0, r_o * s0, -hz],
             [r_in * c0, r_in * s0, -hz],
             [0.0, 0.0, -1.0],
+            true,
         );
         push_quad(
             &mut vertices,
@@ -1049,6 +1190,7 @@ pub fn build_gear_mesh(outer_radius: f32, inner_radius: f32, thickness: f32, tee
             [r_o * c1, r_o * s1, hz],
             [r_o * c1, r_o * s1, -hz],
             [cm, sm, 0.0],
+            false,
         );
         push_quad(
             &mut vertices,
@@ -1058,13 +1200,38 @@ pub fn build_gear_mesh(outer_radius: f32, inner_radius: f32, thickness: f32, tee
             [r_in * c0, r_in * s0, hz],
             [r_in * c0, r_in * s0, -hz],
             [-cm, -sm, 0.0],
+            false,
         );
+        // Watertight radial tooth flanks on leading (i%4 == 0) and trailing (i%4 == 1) edges
+        if i % 4 == 0 {
+            push_quad(
+                &mut vertices,
+                &mut indices,
+                [r_root * c0, r_root * s0, -hz],
+                [r_tip * c0, r_tip * s0, -hz],
+                [r_tip * c0, r_tip * s0, hz],
+                [r_root * c0, r_root * s0, hz],
+                [s0, -c0, 0.0],
+                false,
+            );
+        } else if i % 4 == 1 {
+            push_quad(
+                &mut vertices,
+                &mut indices,
+                [r_tip * c1, r_tip * s1, -hz],
+                [r_root * c1, r_root * s1, -hz],
+                [r_root * c1, r_root * s1, hz],
+                [r_tip * c1, r_tip * s1, hz],
+                [-s1, c1, 0.0],
+                false,
+            );
+        }
     }
 
     MeshData { vertices, indices }
 }
 
-/// Build an animated radial burst of glowing 3D spark streaks at time `t_sec`.
+/// Build an animated ballistic radial burst of tapered incandescent 3D spark needles at time `t_sec`.
 pub fn build_sparks_mesh(
     count: u32,
     radius: f32,
@@ -1083,23 +1250,40 @@ pub fn build_sparks_mesh(
         let h0 = ((s >> 16) & 0xFFFF) as f32 / 65535.0;
         let h1 = ((s >> 32) & 0xFFFF) as f32 / 65535.0;
         let h2 = ((s >> 48) & 0xFFFF) as f32 / 65535.0;
+        let s2 = (s ^ (s >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let h3 = ((s2 >> 16) & 0xFFFF) as f32 / 65535.0;
 
-        let life = (t_sec * speed.max(0.1) + h0).fract();
-        let angle = h1 * TAU + t_sec * 1.4;
-        let tilt = (h2 - 0.5) * 0.7;
-        let dist = radius * (0.78 + life * 1.15);
-        let dir = Vec3::new(angle.cos(), angle.sin(), tilt).normalize();
-        let perp = Vec3::new(-angle.sin(), angle.cos(), 0.0).normalize();
+        let life = (t_sec * speed.max(0.1) * (0.75 + 0.5 * h3) + h0).fract();
+        let angle = h1 * TAU + t_sec * 1.1;
+        let tilt = (h2 - 0.5) * 0.65;
+        let dir0 = Vec3::new(angle.cos(), angle.sin() * 0.82 + 0.25, tilt).normalize();
 
-        let p0 = dir.scale(dist);
-        let len = streak_length * (1.0 - life * 0.55);
-        let p1 = p0.add(dir.scale(len));
-        let half_w = 0.018 * (1.0 - life * 0.4);
+        // Compact ballistic arc starting at the prop edge with downward gravity pull
+        let v_init = dir0.scale(radius * (1.25 + 0.65 * h3));
+        let gravity = -2.35;
+        let p_head = dir0
+            .scale(radius * 0.42)
+            .add(v_init.scale(life))
+            .add(Vec3::new(0.0, 0.5 * gravity * life * life, 0.0));
+        let vel = v_init.add(Vec3::new(0.0, gravity * life, 0.0));
+        let tangent = vel.normalize();
+        // Cross with +Z (and fallback to +X) to produce a camera-facing ribbon perpendicular to travel
+        let mut perp = tangent.cross(Vec3::new(0.0, 0.0, 1.0));
+        if perp.len() < 1e-4 {
+            perp = tangent.cross(Vec3::new(1.0, 0.0, 0.0));
+        }
+        perp = perp.normalize();
 
-        let a = p0.sub(perp.scale(half_w)).0;
-        let b = p0.add(perp.scale(half_w)).0;
-        let c = p1.add(perp.scale(half_w * 0.3)).0;
-        let d = p1.sub(perp.scale(half_w * 0.3)).0;
+        let len = streak_length * (0.35 + 0.75 * (1.0 - life * 0.65)) * (0.65 + 0.55 * h3);
+        let p_tail = p_head.sub(tangent.scale(len));
+        let half_w_head = 0.0085 * (1.0 - life * 0.45);
+        let half_w_tail = half_w_head * 0.38;
+
+        // UV.x = 0 at cooling tail, 1 at incandescent head (matches procedural://spark_streak)
+        let a = p_tail.sub(perp.scale(half_w_tail)).0;
+        let b = p_tail.add(perp.scale(half_w_tail)).0;
+        let c = p_head.add(perp.scale(half_w_head)).0;
+        let d = p_head.sub(perp.scale(half_w_head)).0;
 
         let base = vertices.len() as u32;
         vertices.push(Vertex3D { pos: a, normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] });

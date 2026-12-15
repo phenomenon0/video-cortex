@@ -111,15 +111,38 @@ struct GpuTextureEntry {
     has_alpha: bool,
 }
 
+const PBR_MSAA_SAMPLES: u32 = 4;
+
+struct GpuMeshBuffers {
+    vbuf: Arc<wgpu::Buffer>,
+    ibuf: Arc<wgpu::Buffer>,
+    index_count: u32,
+}
+
+struct GpuGlbScene {
+    scene: GlbScene,
+    prim_buffers: Vec<GpuMeshBuffers>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawBlendMode {
+    Opaque,
+    Alpha,
+    Additive,
+}
+
 struct PreparedDraw {
-    mesh: MeshData,
+    mesh: Option<MeshData>,
+    cached_buffers: Option<GpuMeshBuffers>,
     uniforms: ObjectUniforms,
     texture_key: Option<String>,
     normal_key: Option<String>,
     mr_key: Option<String>,
-    transparent: bool,
+    blend_mode: DrawBlendMode,
     casts_shadow: bool,
     depth_sort_key: f32,
+    world_center: [f32; 3],
+    world_radius: f32,
 }
 
 /// Render target destination for [`CinemaGpuPipeline::render_cinema_pass`].
@@ -136,6 +159,7 @@ pub struct CinemaGpuPipeline {
     shadow_pipeline: RenderPipeline,
     pbr_opaque_pipeline: RenderPipeline,
     pbr_alpha_pipeline: RenderPipeline,
+    pbr_additive_pipeline: RenderPipeline,
     postfx_pipeline: RenderPipeline,
     halo_prepare_pipeline: RenderPipeline,
     halo_blur_pipeline: RenderPipeline,
@@ -153,6 +177,10 @@ pub struct CinemaGpuPipeline {
     identity_lut: GpuLut3DEntry,
     _shadow_tex: Texture,
     shadow_view: TextureView,
+    _hdr_msaa_tex: Texture,
+    hdr_msaa_view: TextureView,
+    _aux_msaa_tex: Texture,
+    aux_msaa_view: TextureView,
     _hdr_tex: Texture,
     hdr_view: TextureView,
     _aux_tex: Texture,
@@ -175,7 +203,7 @@ pub struct CinemaGpuPipeline {
     trans_b_view: TextureView,
     texture_cache: HashMap<String, GpuTextureEntry>,
     lut_cache: HashMap<String, GpuLut3DEntry>,
-    glb_cache: HashMap<String, GlbScene>,
+    glb_cache: HashMap<String, Arc<GpuGlbScene>>,
 }
 
 impl CinemaGpuPipeline {
@@ -241,9 +269,30 @@ impl CinemaGpuPipeline {
             (tex, view)
         };
 
+        let make_msaa_rt = |label: &str, format: TextureFormat| -> (Texture, TextureView) {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: PBR_MSAA_SAMPLES,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&TextureViewDescriptor::default());
+            (tex, view)
+        };
+
+        let (hdr_msaa_tex, hdr_msaa_view) = make_msaa_rt("cinema-hdr-msaa4", TextureFormat::Rgba16Float);
+        let (aux_msaa_tex, aux_msaa_view) = make_msaa_rt("cinema-aux-msaa4", TextureFormat::Rgba16Float);
         let (hdr_tex, hdr_view) = make_rt("cinema-hdr-rt", TextureFormat::Rgba16Float, TextureUsages::empty());
         let (aux_tex, aux_view) = make_rt("cinema-aux-rt", TextureFormat::Rgba16Float, TextureUsages::empty());
-        let (depth_tex, depth_view) = make_rt("cinema-depth-rt", TextureFormat::Depth32Float, TextureUsages::empty());
+        let (depth_tex, depth_view) = make_msaa_rt("cinema-depth-msaa4", TextureFormat::Depth32Float);
         let (vello_tex, vello_view) = make_rt(
             "cinema-vello-overlay",
             TextureFormat::Rgba8Unorm,
@@ -329,6 +378,22 @@ impl CinemaGpuPipeline {
                     binding: 2,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -429,9 +494,10 @@ impl CinemaGpuPipeline {
             ],
         };
 
-        let make_pbr_pipeline = |label: &str, transparent: bool| -> RenderPipeline {
-            let color_blend = if transparent {
-                Some(BlendState {
+        let make_pbr_pipeline = |label: &str, mode: DrawBlendMode| -> RenderPipeline {
+            let color_blend = match mode {
+                DrawBlendMode::Opaque => None,
+                DrawBlendMode::Alpha => Some(BlendState {
                     color: BlendComponent {
                         src_factor: BlendFactor::SrcAlpha,
                         dst_factor: BlendFactor::OneMinusSrcAlpha,
@@ -442,9 +508,24 @@ impl CinemaGpuPipeline {
                         dst_factor: BlendFactor::OneMinusSrcAlpha,
                         operation: BlendOperation::Add,
                     },
-                })
+                }),
+                DrawBlendMode::Additive => Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::SrcAlpha,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                }),
+            };
+            let aux_write_mask = if mode == DrawBlendMode::Additive {
+                ColorWrites::empty()
             } else {
-                None
+                ColorWrites::ALL
             };
 
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -467,12 +548,16 @@ impl CinemaGpuPipeline {
                 },
                 depth_stencil: Some(DepthStencilState {
                     format: TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(!transparent),
+                    depth_write_enabled: Some(mode == DrawBlendMode::Opaque),
                     depth_compare: Some(CompareFunction::LessEqual),
                     stencil: StencilState::default(),
                     bias: DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: PBR_MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
                 fragment: Some(FragmentState {
                     module: &pbr_shader,
                     entry_point: Some("fs_main"),
@@ -486,7 +571,7 @@ impl CinemaGpuPipeline {
                         Some(ColorTargetState {
                             format: TextureFormat::Rgba16Float,
                             blend: None,
-                            write_mask: ColorWrites::ALL,
+                            write_mask: aux_write_mask,
                         }),
                     ],
                 }),
@@ -535,8 +620,9 @@ impl CinemaGpuPipeline {
             cache: None,
         });
 
-        let pbr_opaque_pipeline = make_pbr_pipeline("cinema-pbr-opaque", false);
-        let pbr_alpha_pipeline = make_pbr_pipeline("cinema-pbr-alpha", true);
+        let pbr_opaque_pipeline = make_pbr_pipeline("cinema-pbr-opaque", DrawBlendMode::Opaque);
+        let pbr_alpha_pipeline = make_pbr_pipeline("cinema-pbr-alpha", DrawBlendMode::Alpha);
+        let pbr_additive_pipeline = make_pbr_pipeline("cinema-pbr-additive", DrawBlendMode::Additive);
 
         let postfx_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("cinema-postfx-bgl"),
@@ -831,6 +917,7 @@ impl CinemaGpuPipeline {
             shadow_pipeline,
             pbr_opaque_pipeline,
             pbr_alpha_pipeline,
+            pbr_additive_pipeline,
             postfx_pipeline,
             halo_prepare_pipeline,
             halo_blur_pipeline,
@@ -848,6 +935,10 @@ impl CinemaGpuPipeline {
             identity_lut,
             _shadow_tex: shadow_tex,
             shadow_view,
+            _hdr_msaa_tex: hdr_msaa_tex,
+            hdr_msaa_view,
+            _aux_msaa_tex: aux_msaa_tex,
+            aux_msaa_view,
             _hdr_tex: hdr_tex,
             hdr_view,
             _aux_tex: aux_tex,
@@ -1096,9 +1187,9 @@ impl CinemaGpuPipeline {
         queue: &Queue,
         assets: &AssetLibrary,
         src: &str,
-    ) -> Result<GlbScene> {
+    ) -> Result<Arc<GpuGlbScene>> {
         if let Some(m) = self.glb_cache.get(src) {
-            return Ok(m.clone());
+            return Ok(Arc::clone(m));
         }
         let bytes = assets
             .load_bytes(src)
@@ -1123,8 +1214,31 @@ impl CinemaGpuPipeline {
                 }
             }
         }
-        self.glb_cache.insert(src.to_string(), scene.clone());
-        Ok(scene)
+        // Upload static GLB vertex & index buffers ONCE into GPU memory
+        let prim_buffers = scene
+            .primitives
+            .iter()
+            .map(|prim| {
+                let vbuf = Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cinema-glb-vbuf"),
+                    contents: bytemuck::cast_slice(&prim.mesh.vertices),
+                    usage: BufferUsages::VERTEX,
+                }));
+                let ibuf = Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cinema-glb-ibuf"),
+                    contents: bytemuck::cast_slice(&prim.mesh.indices),
+                    usage: BufferUsages::INDEX,
+                }));
+                GpuMeshBuffers {
+                    vbuf,
+                    ibuf,
+                    index_count: prim.mesh.indices.len() as u32,
+                }
+            })
+            .collect();
+        let entry = Arc::new(GpuGlbScene { scene, prim_buffers });
+        self.glb_cache.insert(src.to_string(), Arc::clone(&entry));
+        Ok(entry)
     }
 
     /// Encode the optional 3D PBR + 2.5D archival cutout sub-pass, Vizvim quarter-res Halation field,
@@ -1191,36 +1305,12 @@ impl CinemaGpuPipeline {
                     1.0,
                 ]);
 
-            // Build key-light orthographic shadow view-projection framing the camera target stage
-            let key_target = cam.target;
-            let key_eye = if light_pos[0][3] > 0.5 {
-                let d = Vec3([light_pos[0][0], light_pos[0][1], light_pos[0][2]]).normalize();
-                key_target.add(d.scale(14.0))
-            } else {
-                let raw = Vec3([light_pos[0][0], light_pos[0][1], light_pos[0][2]]);
-                let d = raw.sub(key_target);
-                if d.len() < 1.5 {
-                    key_target.add(Vec3([4.0, 7.0, 5.0]))
-                } else {
-                    key_target.add(d.normalize().scale(d.len().clamp(6.0, 18.0)))
-                }
-            };
-            let light_view = Mat4::look_at_rh(key_eye, key_target, 0.0);
-            let light_proj = Mat4::orthographic_rh(-6.5, 6.5, -6.5, 6.5, 0.5, 36.0);
-            let light_view_proj = light_proj.mul(light_view);
-
-            let frame_uniforms = FrameUniforms {
-                view: cam.view.0,
-                view_proj: cam.view_proj.0,
-                prev_view_proj: prev_cam.view_proj.0,
-                light_view_proj: light_view_proj.0,
-                camera_pos: [cam.eye.0[0], cam.eye.0[1], cam.eye.0[2], 1.0],
-                ambient: [amb_c[0], amb_c[1], amb_c[2], cinema.ambient_strength as f32],
-                fog: [fog_c[0], fog_c[1], fog_c[2], cinema.fog_density as f32],
-                env_params: [0.85, 1.0, 1.0, t_sec],
-                light_pos,
-                light_col,
-            };
+            // Optional equirectangular environment HDRI texture
+            let env_hdri_key = cinema.env_hdri.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if let Some(ek) = env_hdri_key {
+                self.ensure_texture(device, queue, assets, ek)?;
+            }
+            let has_env_hdri = env_hdri_key.is_some_and(|k| self.texture_cache.contains_key(k));
 
             // Pre-build all visible 3D & 2.5D draws and upload referenced textures
             let mut draws: Vec<PreparedDraw> = Vec::with_capacity(cinema.objects.len() + 2);
@@ -1260,12 +1350,39 @@ impl CinemaGpuPipeline {
                     _ => None,
                 };
 
-                let mut push_draw_full = |mesh: MeshData,
+                // Auto-pair procedural PBR normal & ORM maps when a lit procedural surface has no explicit overrides
+                let auto_pbr_maps = |tex_opt: &Option<String>,
+                                     norm_opt: Option<String>,
+                                     mr_opt: Option<String>,
+                                     unlit: bool|
+                 -> (Option<String>, Option<String>) {
+                    if unlit || norm_opt.is_some() || mr_opt.is_some() {
+                        return (norm_opt, mr_opt);
+                    }
+                    match tex_opt.as_deref() {
+                        Some("procedural://wood_desk") => (
+                            Some("procedural://wood_desk_normal".to_string()),
+                            Some("procedural://wood_desk_mr".to_string()),
+                        ),
+                        Some("procedural://brushed_metal") => (
+                            Some("procedural://brushed_metal_normal".to_string()),
+                            Some("procedural://brushed_metal_mr".to_string()),
+                        ),
+                        Some("procedural://radial_metal") => (
+                            Some("procedural://radial_metal_normal".to_string()),
+                            Some("procedural://radial_metal_mr".to_string()),
+                        ),
+                        _ => (norm_opt, mr_opt),
+                    }
+                };
+
+                let mut push_draw_full = |mesh_opt: Option<MeshData>,
+                                          cached_opt: Option<GpuMeshBuffers>,
                                           m: Mat4,
                                           pm: Mat4,
                                           tex_opt: Option<String>,
-                                          norm_opt: Option<String>,
-                                          mr_opt: Option<String>,
+                                          norm_in: Option<String>,
+                                          mr_in: Option<String>,
                                           col: [f32; 4],
                                           em: [f32; 4],
                                           metallic: f32,
@@ -1273,8 +1390,12 @@ impl CinemaGpuPipeline {
                                           normal_scale: f32,
                                           unlit_override: Option<bool>,
                                           op_override: Option<f32>,
-                                          casts_shadow: bool|
+                                          casts_shadow: bool,
+                                          additive: bool,
+                                          local_radius: f32|
                  -> Result<()> {
+                    let unlit = unlit_override.unwrap_or(obj.material.unlit);
+                    let (norm_opt, mr_opt) = auto_pbr_maps(&tex_opt, norm_in, mr_in, unlit);
                     if let Some(ref t) = tex_opt
                         && !t.starts_with("glb://")
                     {
@@ -1292,13 +1413,22 @@ impl CinemaGpuPipeline {
                     }
                     let center_world = m.transform_point([0.0, 0.0, 0.0]);
                     let center_view = cam.view.transform_point(center_world);
+                    let sx = Vec3([m.0[0][0], m.0[0][1], m.0[0][2]]).len();
+                    let sy = Vec3([m.0[1][0], m.0[1][1], m.0[1][2]]).len();
+                    let sz = Vec3([m.0[2][0], m.0[2][1], m.0[2][2]]).len();
+                    let world_radius = (local_radius * sx.max(sy).max(sz)).max(0.25);
                     let op = op_override.unwrap_or(opacity);
-                    let unlit = unlit_override.unwrap_or(obj.material.unlit);
                     let tex_has_alpha = tex_opt
                         .as_deref()
                         .and_then(|k| self.texture_cache.get(k))
                         .is_some_and(|e| e.has_alpha);
-                    let is_alpha = op < 0.995 || col[3] < 0.995 || tex_has_alpha;
+                    let blend_mode = if additive {
+                        DrawBlendMode::Additive
+                    } else if op < 0.995 || col[3] < 0.995 || tex_has_alpha {
+                        DrawBlendMode::Alpha
+                    } else {
+                        DrawBlendMode::Opaque
+                    };
                     let has_norm = norm_opt
                         .as_deref()
                         .is_some_and(|k| self.texture_cache.contains_key(k));
@@ -1306,7 +1436,8 @@ impl CinemaGpuPipeline {
                         .as_deref()
                         .is_some_and(|k| self.texture_cache.contains_key(k));
                     draws.push(PreparedDraw {
-                        mesh,
+                        mesh: mesh_opt,
+                        cached_buffers: cached_opt,
                         uniforms: ObjectUniforms {
                             model: m.0,
                             prev_model: pm.0,
@@ -1317,16 +1448,18 @@ impl CinemaGpuPipeline {
                             extra: [
                                 if has_norm { 1.0 } else { 0.0 },
                                 if has_mr { 1.0 } else { 0.0 },
-                                if unlit { 0.0 } else { 1.0 },
+                                if unlit || additive { 0.0 } else { 1.0 },
                                 normal_scale,
                             ],
                         },
                         texture_key: tex_opt,
                         normal_key: norm_opt,
                         mr_key: mr_opt,
-                        transparent: is_alpha,
-                        casts_shadow: casts_shadow && !unlit && op > 0.25,
+                        blend_mode,
+                        casts_shadow: casts_shadow && !unlit && !additive && op > 0.25,
                         depth_sort_key: -center_view[2],
+                        world_center: center_world,
+                        world_radius,
                     });
                     Ok(())
                 };
@@ -1340,8 +1473,14 @@ impl CinemaGpuPipeline {
                                      unlit_override: Option<bool>,
                                      op_override: Option<f32>|
                  -> Result<()> {
+                    let local_r = mesh
+                        .vertices
+                        .iter()
+                        .map(|v| (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt())
+                        .fold(0.5_f32, f32::max);
                     push_draw_full(
-                        mesh,
+                        Some(mesh),
+                        None,
                         m,
                         pm,
                         tex_opt,
@@ -1355,6 +1494,8 @@ impl CinemaGpuPipeline {
                         unlit_override,
                         op_override,
                         true,
+                        false,
+                        local_r,
                     )
                 };
 
@@ -1505,17 +1646,31 @@ impl CinemaGpuPipeline {
                         let spark_em = if em_str > 0.01 {
                             [em_col[0], em_col[1], em_col[2], em_str]
                         } else {
-                            [1.0, 0.45, 0.12, 3.8]
+                            [1.0, 0.72, 0.35, 3.2]
                         };
-                        push_draw(
-                            mesh,
+                        let spark_tex = obj
+                            .material
+                            .texture
+                            .clone()
+                            .unwrap_or_else(|| "procedural://spark_streak".to_string());
+                        push_draw_full(
+                            Some(mesh),
+                            None,
                             model,
                             prev_model,
+                            Some(spark_tex),
                             None,
-                            [1.0, 0.85, 0.45, 1.0],
+                            None,
+                            [1.0, 0.92, 0.72, 1.0],
                             spark_em,
+                            0.0,
+                            1.0,
+                            1.0,
                             Some(true),
                             None,
+                            false,
+                            true,
+                            *radius + *streak_length,
                         )?;
                     }
                     CinemaObjectKind::GltfMesh {
@@ -1523,13 +1678,25 @@ impl CinemaGpuPipeline {
                         ground_bottom,
                         ..
                     } => {
-                        let (src_key, glb_scene) = preloaded_glb.expect("preloaded glb");
+                        let (src_key, gpu_glb) = preloaded_glb.expect("preloaded glb");
+                        let glb_scene = &gpu_glb.scene;
                         let fit_m = auto_fit_size
                             .map(|sz| glb_scene.auto_fit_matrix(sz, *ground_bottom))
                             .unwrap_or(Mat4::IDENTITY);
                         let m_world = model.mul(fit_m);
                         let pm_world = prev_model.mul(fit_m);
-                        for prim in glb_scene.primitives {
+                        let local_ext = [
+                            glb_scene.bounds_max[0] - glb_scene.bounds_min[0],
+                            glb_scene.bounds_max[1] - glb_scene.bounds_min[1],
+                            glb_scene.bounds_max[2] - glb_scene.bounds_min[2],
+                        ];
+                        let local_r = 0.5
+                            * (local_ext[0] * local_ext[0]
+                                + local_ext[1] * local_ext[1]
+                                + local_ext[2] * local_ext[2])
+                                .sqrt()
+                                .max(0.5);
+                        for (prim, bufs) in glb_scene.primitives.iter().zip(gpu_glb.prim_buffers.iter()) {
                             let prim_albedo = obj.material.texture.clone().or_else(|| {
                                 prim.base_color_image_idx
                                     .map(|idx| format!("glb://{src_key}#img_{idx}"))
@@ -1563,7 +1730,6 @@ impl CinemaGpuPipeline {
                             } else {
                                 [0.0, 0.0, 0.0, 0.0]
                             };
-                            // Use glTF PBR metallic/roughness factors when textures or explicit glTF factors are present
                             let has_glb_pbr = prim.mr_image_idx.is_some()
                                 || prim.base_color_image_idx.is_some();
                             let metal = if has_glb_pbr {
@@ -1577,7 +1743,12 @@ impl CinemaGpuPipeline {
                                 obj.material.roughness
                             };
                             push_draw_full(
-                                prim.mesh,
+                                None,
+                                Some(GpuMeshBuffers {
+                                    vbuf: Arc::clone(&bufs.vbuf),
+                                    ibuf: Arc::clone(&bufs.ibuf),
+                                    index_count: bufs.index_count,
+                                }),
                                 m_world,
                                 pm_world,
                                 prim_albedo,
@@ -1591,19 +1762,97 @@ impl CinemaGpuPipeline {
                                 None,
                                 None,
                                 true,
+                                false,
+                                local_r,
                             )?;
                         }
                     }
                 }
             }
 
+            // Tightly fit the key-light orthographic shadow frustum to active shadow-casting draws
+            let mut caster_sum = [0.0_f32; 3];
+            let mut caster_cnt = 0.0_f32;
+            for d in &draws {
+                if d.casts_shadow && d.world_radius < 12.0 {
+                    caster_sum[0] += d.world_center[0];
+                    caster_sum[1] += d.world_center[1];
+                    caster_sum[2] += d.world_center[2];
+                    caster_cnt += 1.0;
+                }
+            }
+            let key_target = if caster_cnt > 0.0 {
+                let c = Vec3([
+                    caster_sum[0] / caster_cnt,
+                    caster_sum[1] / caster_cnt,
+                    caster_sum[2] / caster_cnt,
+                ]);
+                // Blend 65% shadow casters centroid + 35% camera target so hero zone stays centered
+                Vec3([
+                    c.0[0] * 0.65 + cam.target.0[0] * 0.35,
+                    c.0[1] * 0.65 + cam.target.0[1] * 0.35,
+                    c.0[2] * 0.65 + cam.target.0[2] * 0.35,
+                ])
+            } else {
+                cam.target
+            };
+            let mut shadow_half_ext = 2.8_f32;
+            for d in &draws {
+                if d.casts_shadow && d.world_radius < 12.0 {
+                    let dist = Vec3(d.world_center).sub(key_target).len() + d.world_radius;
+                    shadow_half_ext = shadow_half_ext.max(dist);
+                }
+            }
+            let shadow_half_ext = shadow_half_ext.clamp(2.8, 12.0);
+            let key_eye = if light_pos[0][3] > 0.5 {
+                let d = Vec3([light_pos[0][0], light_pos[0][1], light_pos[0][2]]).normalize();
+                key_target.add(d.scale(shadow_half_ext * 2.4 + 4.0))
+            } else {
+                let raw = Vec3([light_pos[0][0], light_pos[0][1], light_pos[0][2]]);
+                let d = raw.sub(key_target);
+                if d.len() < 1.5 {
+                    key_target.add(Vec3([4.0, 7.0, 5.0]))
+                } else {
+                    key_target.add(d.normalize().scale(d.len().clamp(5.5, 18.0)))
+                }
+            };
+            let light_view = Mat4::look_at_rh(key_eye, key_target, 0.0);
+            let light_proj = Mat4::orthographic_rh(
+                -shadow_half_ext,
+                shadow_half_ext,
+                -shadow_half_ext,
+                shadow_half_ext,
+                0.4,
+                shadow_half_ext * 5.0 + 18.0,
+            );
+            let light_view_proj = light_proj.mul(light_view);
+
+            let frame_uniforms = FrameUniforms {
+                view: cam.view.0,
+                view_proj: cam.view_proj.0,
+                prev_view_proj: prev_cam.view_proj.0,
+                light_view_proj: light_view_proj.0,
+                camera_pos: [cam.eye.0[0], cam.eye.0[1], cam.eye.0[2], 1.0],
+                ambient: [amb_c[0], amb_c[1], amb_c[2], cinema.ambient_strength as f32],
+                fog: [fog_c[0], fog_c[1], fog_c[2], cinema.fog_density as f32],
+                env_params: [
+                    0.85,
+                    (cinema.env_intensity as f32).clamp(0.0, 4.0),
+                    1.0,
+                    if has_env_hdri { 1.0 } else { 0.0 },
+                ],
+                light_pos,
+                light_col,
+            };
+
             let mut opaque_draws: Vec<PreparedDraw> = Vec::new();
             let mut alpha_draws: Vec<PreparedDraw> = Vec::new();
+            let mut additive_draws: Vec<PreparedDraw> = Vec::new();
             for d in draws {
-                if d.transparent {
-                    alpha_draws.push(d);
-                } else {
-                    opaque_draws.push(d);
+                match d.blend_mode {
+                    DrawBlendMode::Opaque => opaque_draws.push(d),
+                    DrawBlendMode::Alpha => alpha_draws.push(d),
+                    DrawBlendMode::Additive => additive_draws.push(d),
                 }
             }
             alpha_draws.sort_by(|a, b| {
@@ -1625,6 +1874,10 @@ impl CinemaGpuPipeline {
                     resource: frame_buf.as_entire_binding(),
                 }],
             });
+            let env_view = env_hdri_key
+                .and_then(|k| self.texture_cache.get(k))
+                .map(|e| &e.view)
+                .unwrap_or(&self.white_tex.view);
             let frame_bg = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("cinema-frame-bg"),
                 layout: &self.frame_bgl,
@@ -1641,34 +1894,56 @@ impl CinemaGpuPipeline {
                         binding: 2,
                         resource: BindingResource::Sampler(&self.shadow_sampler),
                     },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(env_view),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::Sampler(&self.linear_sampler),
+                    },
                 ],
             });
 
             struct GpuDrawItem {
-                vbuf: wgpu::Buffer,
-                ibuf: wgpu::Buffer,
+                vbuf: Arc<wgpu::Buffer>,
+                ibuf: Arc<wgpu::Buffer>,
                 index_count: u32,
                 bg: BindGroup,
-                transparent: bool,
+                blend_mode: DrawBlendMode,
                 casts_shadow: bool,
             }
 
             let mut gpu_draws: Vec<GpuDrawItem> =
-                Vec::with_capacity(opaque_draws.len() + alpha_draws.len());
-            for d in opaque_draws.into_iter().chain(alpha_draws.into_iter()) {
-                if d.mesh.indices.is_empty() {
+                Vec::with_capacity(opaque_draws.len() + alpha_draws.len() + additive_draws.len());
+            for d in opaque_draws
+                .into_iter()
+                .chain(alpha_draws.into_iter())
+                .chain(additive_draws.into_iter())
+            {
+                let (vbuf, ibuf, index_count) = if let Some(cached) = d.cached_buffers {
+                    if cached.index_count == 0 {
+                        continue;
+                    }
+                    (cached.vbuf, cached.ibuf, cached.index_count)
+                } else if let Some(mesh) = d.mesh {
+                    if mesh.indices.is_empty() {
+                        continue;
+                    }
+                    let vb = Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("cinema-vbuf"),
+                        contents: bytemuck::cast_slice(&mesh.vertices),
+                        usage: BufferUsages::VERTEX,
+                    }));
+                    let ib = Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("cinema-ibuf"),
+                        contents: bytemuck::cast_slice(&mesh.indices),
+                        usage: BufferUsages::INDEX,
+                    }));
+                    (vb, ib, mesh.indices.len() as u32)
+                } else {
                     continue;
-                }
-                let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("cinema-vbuf"),
-                    contents: bytemuck::cast_slice(&d.mesh.vertices),
-                    usage: BufferUsages::VERTEX,
-                });
-                let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("cinema-ibuf"),
-                    contents: bytemuck::cast_slice(&d.mesh.indices),
-                    usage: BufferUsages::INDEX,
-                });
+                };
                 let ubo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("cinema-obj-ubo"),
                     contents: bytemuck::bytes_of(&d.uniforms),
@@ -1721,9 +1996,9 @@ impl CinemaGpuPipeline {
                 gpu_draws.push(GpuDrawItem {
                     vbuf,
                     ibuf,
-                    index_count: d.mesh.indices.len() as u32,
+                    index_count,
                     bg,
-                    transparent: d.transparent,
+                    blend_mode: d.blend_mode,
                     casts_shadow: d.casts_shadow,
                 });
             }
@@ -1762,14 +2037,14 @@ impl CinemaGpuPipeline {
             let bg_lin_g = (base_color.components[1].max(0.0) as f64).powf(2.2);
             let bg_lin_b = (base_color.components[2].max(0.0) as f64).powf(2.2);
 
-            // Pass 1: 3D PBR + 2.5D Cutouts -> HDR + Depth + Velocity MRT
+            // Pass 1: 4x MSAA 3D PBR + 2.5D Cutouts + Additive Sparks -> Resolved HDR + Depth/Velocity MRT
             let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("cinema-pbr-pass"),
+                label: Some("cinema-pbr-msaa4-pass"),
                 color_attachments: &[
                     Some(RenderPassColorAttachment {
-                        view: &self.hdr_view,
+                        view: &self.hdr_msaa_view,
                         depth_slice: None,
-                        resolve_target: None,
+                        resolve_target: Some(&self.hdr_view),
                         ops: Operations {
                             load: LoadOp::Clear(Color {
                                 r: bg_lin_r,
@@ -1777,13 +2052,13 @@ impl CinemaGpuPipeline {
                                 b: bg_lin_b,
                                 a: 1.0,
                             }),
-                            store: StoreOp::Store,
+                            store: StoreOp::Discard,
                         },
                     }),
                     Some(RenderPassColorAttachment {
-                        view: &self.aux_view,
+                        view: &self.aux_msaa_view,
                         depth_slice: None,
-                        resolve_target: None,
+                        resolve_target: Some(&self.aux_view),
                         ops: Operations {
                             load: LoadOp::Clear(Color {
                                 r: 80.0,
@@ -1791,7 +2066,7 @@ impl CinemaGpuPipeline {
                                 b: 0.0,
                                 a: 0.0,
                             }),
-                            store: StoreOp::Store,
+                            store: StoreOp::Discard,
                         },
                     }),
                 ],
@@ -1799,7 +2074,7 @@ impl CinemaGpuPipeline {
                     view: &self.depth_view,
                     depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.0),
-                        store: StoreOp::Store,
+                        store: StoreOp::Discard,
                     }),
                     stencil_ops: None,
                 }),
@@ -1810,10 +2085,10 @@ impl CinemaGpuPipeline {
 
             rp.set_bind_group(0, &frame_bg, &[]);
             for item in &gpu_draws {
-                if item.transparent {
-                    rp.set_pipeline(&self.pbr_alpha_pipeline);
-                } else {
-                    rp.set_pipeline(&self.pbr_opaque_pipeline);
+                match item.blend_mode {
+                    DrawBlendMode::Opaque => rp.set_pipeline(&self.pbr_opaque_pipeline),
+                    DrawBlendMode::Alpha => rp.set_pipeline(&self.pbr_alpha_pipeline),
+                    DrawBlendMode::Additive => rp.set_pipeline(&self.pbr_additive_pipeline),
                 }
                 rp.set_bind_group(1, &item.bg, &[]);
                 rp.set_vertex_buffer(0, item.vbuf.slice(..));
@@ -1980,13 +2255,13 @@ impl CinemaGpuPipeline {
                 resolved.anamorphic_tint[0],
                 resolved.anamorphic_tint[1],
                 resolved.anamorphic_tint[2],
-                0.0,
+                if has_3d { pfx.ssao_strength.clamp(0.0, 1.5) as f32 } else { 0.0 },
             ],
             lut_domain_min: [
                 lut_entry.domain_min[0],
                 lut_entry.domain_min[1],
                 lut_entry.domain_min[2],
-                0.0,
+                pfx.ssao_radius.clamp(0.06, 2.0) as f32,
             ],
             lut_domain_max: [
                 lut_entry.domain_max[0],

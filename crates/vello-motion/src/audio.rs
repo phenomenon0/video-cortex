@@ -12,8 +12,8 @@ use std::path::Path;
 /// Standard mastering sample rate (48 kHz).
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 
-/// Soft peak limiter ceiling (~-0.45 dBFS).
-pub const PEAK_LIMITER_CEILING: f32 = 0.95;
+/// Soft peak limiter ceiling (~-1.1 dBFS, leaves EBU R128 / AAC true-peak headroom).
+pub const PEAK_LIMITER_CEILING: f32 = 0.88;
 
 fn default_sample_rate() -> u32 {
     DEFAULT_SAMPLE_RATE
@@ -1739,7 +1739,7 @@ fn soft_limit_sample(x: f32) -> f32 {
     if !x.is_finite() {
         return 0.0;
     }
-    const KNEE: f32 = 0.84;
+    const KNEE: f32 = 0.78;
     let ax = x.abs();
     if ax <= KNEE {
         x

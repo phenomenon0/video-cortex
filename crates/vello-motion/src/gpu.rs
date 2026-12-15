@@ -224,6 +224,8 @@ impl HeadlessGpu {
                 saturation: AnimValue::Constant(1.0),
                 warmth: AnimValue::Constant(0.0),
                 chromatic_aberration: AnimValue::Constant(0.0),
+                ssao_strength: 0.0,
+                ssao_radius: 0.28,
                 grade: None,
             },
             ..CinemaConfig::default()

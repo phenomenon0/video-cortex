@@ -915,6 +915,10 @@ fn is_path_bearing_key(lower: &str) -> bool {
             | "texture_path"
             | "left_texture"
             | "right_texture"
+            | "normal_texture"
+            | "mr_texture"
+            | "env_hdri"
+            | "hdri"
             | "video"
             | "video_path"
             | "video_src"
@@ -945,6 +949,8 @@ fn is_path_bearing_key(lower: &str) -> bool {
         || lower.ends_with("_url")
         || lower.ends_with("_dir")
         || lower.ends_with("_root")
+        || lower.ends_with("_texture")
+        || lower.ends_with("_hdri")
 }
 
 fn is_display_text_key(lower: &str) -> bool {

@@ -186,3 +186,80 @@ fn glb_binary_mesh_parser_loads_triangle_cleanly() {
     assert_eq!(mesh.indices, vec![0, 1, 2]);
     assert_eq!(mesh.vertices[1].pos, [1.0, 0.0, 0.0]);
 }
+
+#[test]
+fn upgraded_pbr_procedural_maps_geometry_and_trust_gate_hold() {
+    use vello_motion::cinema3d::{
+        CinemaConfig, build_gear_mesh, build_slotted_disc_mesh, build_sparks_mesh,
+    };
+
+    // 1. All procedural PBR normal/ORM, radial metal, spark mask & HDRI maps synthesize cleanly
+    for (name, ew, eh) in [
+        ("wood_desk_normal", 512, 512),
+        ("wood_desk_mr", 512, 512),
+        ("brushed_metal_normal", 512, 512),
+        ("brushed_metal_mr", 512, 512),
+        ("radial_metal", 512, 512),
+        ("radial_metal_normal", 512, 512),
+        ("radial_metal_mr", 512, 512),
+        ("spark_streak", 128, 32),
+        ("hdri_workshop", 512, 256),
+        ("hdri_daylight", 512, 256),
+        ("hdri_noir", 512, 256),
+    ] {
+        let img = synthesize_procedural_texture(name).expect(name);
+        assert_eq!((img.width, img.height), (ew, eh), "{name} dims");
+        if name.ends_with("_normal") {
+            // Tangent-space normal map Z channel must point outward (> 128)
+            assert!(img.rgba[2] > 128, "{name} expected positive Z normal");
+        }
+    }
+    // Spark mask must have transparent borders and bright incandescent core near u=0.82, v=0.5
+    let spark = synthesize_procedural_texture("spark_streak").unwrap();
+    let corner_a = spark.rgba[3];
+    let core_idx = ((16 * 128 + 105) * 4) as usize;
+    assert!(corner_a < 10, "spark border should be feathered transparent, got {corner_a}");
+    assert!(spark.rgba[core_idx + 3] > 200, "spark head core should be bright opaque");
+
+    // 2. Beveled slotted disc & watertight gear produce radial UVs in [0, 1]
+    let disc = build_slotted_disc_mesh(1.0, 0.3, 0.12, 6, 48);
+    assert!(disc.vertices.len() > 400);
+    assert!(disc.vertices.iter().all(|v| v.uv[0] >= -0.01 && v.uv[0] <= 1.01 && v.uv[1] >= -0.01 && v.uv[1] <= 1.01));
+
+    let gear = build_gear_mesh(1.0, 0.3, 0.12, 16);
+    assert!(gear.indices.len() > 500);
+
+    let sparks = build_sparks_mesh(24, 0.8, 1.0, 0.22, 1963, 0.45);
+    assert_eq!(sparks.vertices.len(), 24 * 4);
+    assert_eq!(sparks.indices.len(), 24 * 6);
+
+    // 3. CinemaConfig serde roundtrip for env_hdri, env_intensity, ssao_strength, ssao_radius
+    let cfg_json = serde_json::json!({
+        "env_hdri": "procedural://hdri_workshop",
+        "env_intensity": 1.25,
+        "post_fx": { "ssao_strength": 0.55, "ssao_radius": 0.32 }
+    });
+    let cfg: CinemaConfig = serde_json::from_value(cfg_json).expect("deserialize CinemaConfig");
+    assert_eq!(cfg.env_hdri.as_deref(), Some("procedural://hdri_workshop"));
+    assert!((cfg.env_intensity - 1.25).abs() < 1e-6);
+    assert!((cfg.post_fx.ssao_strength - 0.55).abs() < 1e-6);
+
+    // 4. Untrusted Cowrie trust gate MUST block host paths in env_hdri & normal_texture
+    let empty_assets = BTreeMap::new();
+    let hostile_hdri = serde_json::json!({
+        "cinema": { "env_hdri": "/etc/passwd" }
+    });
+    assert!(vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+        &hostile_hdri,
+        &empty_assets,
+        vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+    ).is_err());
+    let safe_hdri = serde_json::json!({
+        "cinema": { "env_hdri": "procedural://hdri_workshop", "objects": [{ "material": { "normal_texture": "procedural://radial_metal_normal" } }] }
+    });
+    vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+        &safe_hdri,
+        &empty_assets,
+        vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+    ).expect("procedural:// env_hdri and normal_texture must pass untrusted gate");
+}

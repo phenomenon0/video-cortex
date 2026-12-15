@@ -1,6 +1,6 @@
 //! Native Zero-Dependency Stdio MCP (Model Context Protocol, JSON-RPC 2.0) Server.
 //!
-//! Exposes 9 coarse, high-leverage Video Cortex studio tools directly in any MCP-capable
+//! Exposes 10 coarse, high-leverage Video Cortex studio tools directly in any MCP-capable
 //! agent's tool schema (`video-cortex mcp`) — eliminating blind CLI flag guessing while
 //! staying lightweight, self-describing, and 100% backed by the canonical Rust engine.
 
@@ -177,6 +177,22 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "mp4_path": { "type": "string" },
                     "sheet_png": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "vc_voice_cast",
+            "description": "Synthesize multi-character Fish Audio S2 Pro neural voiceover in a single-load pure-CUDA batch pass (or timed placeholder stems for early prototyping), returning voice_tracks.json and RMS-aligned timeline.json for FilmIr audio_map and wordFrame() anchoring.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["script_path", "out_dir"],
+                "properties": {
+                    "script_path": { "type": "string", "description": "Path to cast script JSON (cast + lines with optional Fish S2 [prosody] tags)" },
+                    "out_dir": { "type": "string", "description": "Output directory for WAV clips, voice_tracks.json, timeline.json" },
+                    "model_dir": { "type": "string", "description": "Optional Fish S2 Pro weights directory (auto-detects FISH_S2_MODEL_DIR)" },
+                    "placeholder": { "type": "boolean", "description": "Use fast synthetic timing stems instead of GPU weights" },
+                    "dry_run": { "type": "boolean", "description": "Estimate timeline only without writing WAV files" },
+                    "seed": { "type": "integer", "description": "Base PRNG seed (default 1963)" }
                 }
             }
         }
@@ -527,6 +543,41 @@ fn handle_tool_call(name: &str, args: &Value) -> Result<Value> {
             let stdout = run_python_tool("qa_frames.py", &cli)?;
             Ok(serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout })))
         }
+        "vc_voice_cast" => {
+            let script = args
+                .get("script_path")
+                .and_then(|v| v.as_str())
+                .context("Missing `script_path`")?;
+            let out_dir = args
+                .get("out_dir")
+                .and_then(|v| v.as_str())
+                .context("Missing `out_dir`")?;
+            let mut cli = vec![
+                "--script".to_string(),
+                script.to_string(),
+                "--out-dir".to_string(),
+                out_dir.to_string(),
+                "--json".to_string(),
+            ];
+            if let Some(m) = args.get("model_dir").and_then(|v| v.as_str())
+                && !m.trim().is_empty()
+            {
+                cli.push("--model-dir".to_string());
+                cli.push(m.to_string());
+            }
+            if args.get("placeholder").and_then(|v| v.as_bool()).unwrap_or(false) {
+                cli.push("--placeholder".to_string());
+            }
+            if args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+                cli.push("--dry-run".to_string());
+            }
+            if let Some(seed) = args.get("seed").and_then(|v| v.as_i64()) {
+                cli.push("--seed".to_string());
+                cli.push(seed.to_string());
+            }
+            let stdout = run_python_tool("voice_cast.py", &cli)?;
+            Ok(serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout })))
+        }
         other => bail!("Unknown Video Cortex MCP tool `{other}`"),
     }
 }
@@ -655,7 +706,7 @@ mod tests {
         let list = handle_mcp_request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
             .expect("tools/list response");
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
 
         let call = handle_mcp_request(&json!({
             "jsonrpc": "2.0",

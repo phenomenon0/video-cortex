@@ -21,8 +21,8 @@ struct PostFxUniforms {
     cdl_gain: vec4<f32>,        // xyz = gain, w = lut_intensity
     shadow_tint: vec4<f32>,     // xyz = shadow_tint, w = lut_size
     highlight_tint: vec4<f32>,  // xyz = highlight_tint, w = frame_index
-    anamorphic_tint: vec4<f32>, // xyz = anamorphic_tint, w = unused
-    lut_domain_min: vec4<f32>,  // xyz = domain_min, w = unused
+    anamorphic_tint: vec4<f32>, // xyz = anamorphic_tint, w = ssao_strength
+    lut_domain_min: vec4<f32>,  // xyz = domain_min, w = ssao_radius
     lut_domain_max: vec4<f32>,  // xyz = domain_max, w = unused
 };
 
@@ -764,6 +764,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         let shutter = u.motion_bloom.x;
         hdr = sample_hdr_motion(uv, center_vel, shutter);
+
+        // Depth-Based Screen-Space Contact Ambient Occlusion (SSAO)
+        let ssao_str = clamp(u.anamorphic_tint.w, 0.0, 1.5);
+        let ssao_rad_world = max(u.lut_domain_min.w, 0.06);
+        if (ssao_str > 0.005 && center_depth > 0.05 && center_depth < 60.0) {
+            let px_coord = vec2<i32>(i32(in.uv.x * u.resolution.x), i32(in.uv.y * u.resolution.y));
+            let rand_ang = h4(px_coord, 17u, 91u).x * 6.2831853;
+            let rad_px = clamp(ssao_rad_world * 72.0 / max(center_depth, 0.6), 4.0, 28.0);
+            var occ = 0.0;
+            var valid_taps = 0.0;
+            for (var k = 0; k < 8; k = k + 1) {
+                let fk = f32(k);
+                let ang = rand_ang + fk * 2.39996323;
+                let ring = sqrt((fk + 0.5) / 8.0);
+                let off = vec2<f32>(cos(ang), sin(ang)) * (rad_px * ring) * texel;
+                let suv = clamp(uv + off, vec2<f32>(0.001), vec2<f32>(0.999));
+                let s_depth = textureSample(aux_tex, linear_sampler, suv).r;
+                if (s_depth > 0.05 && s_depth < 65.0) {
+                    let diff = center_depth - s_depth;
+                    // Count only local contact occlusion within physical neighborhood (no haloing across distant silhouettes)
+                    let near_w = smoothstep(0.012, ssao_rad_world * 0.42, diff);
+                    let far_w = 1.0 - smoothstep(ssao_rad_world * 0.65, ssao_rad_world * 2.1, diff);
+                    occ = occ + near_w * far_w;
+                    valid_taps = valid_taps + 1.0;
+                }
+            }
+            let ao_ratio = occ / max(valid_taps, 1.0);
+            let ao = 1.0 - clamp(ao_ratio * ssao_str * 1.55, 0.0, 0.68);
+            hdr = hdr * ao;
+        }
 
         // Depth-of-Field Vogel-Disk Bokeh (Rack Focus)
         let dof_enabled = u.dof_params.w > 0.5;

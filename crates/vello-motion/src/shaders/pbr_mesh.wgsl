@@ -11,7 +11,7 @@ struct FrameUniforms {
     camera_pos: vec4<f32>,       // xyz = eye, w = 1.0
     ambient: vec4<f32>,          // rgb = ambient color, a = ambient strength
     fog: vec4<f32>,              // rgb = fog color, a = fog density
-    env_params: vec4<f32>,       // x = shadow_strength, y = ibl_strength, z = volumetric_strength, w = time_sec
+    env_params: vec4<f32>,       // x = shadow_strength, y = ibl_strength, z = volumetric_strength, w = has_env_hdri (0/1)
     light_pos: array<vec4<f32>, 4>,   // xyz = pos/dir, w = 1.0 if directional else 0.0
     light_col: array<vec4<f32>, 4>,   // rgb = color, a = intensity
 };
@@ -29,6 +29,8 @@ struct ObjectUniforms {
 @group(0) @binding(0) var<uniform> frame_u: FrameUniforms;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var env_tex: texture_2d<f32>;
+@group(0) @binding(4) var env_sampler: sampler;
 
 @group(1) @binding(0) var<uniform> obj_u: ObjectUniforms;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
@@ -158,6 +160,37 @@ fn eval_studio_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
     return env;
 }
 
+// Equirectangular HDRI / Studio Environment Map lookup with roughness-filtered 5-tap blur & HDR shoulder boost
+fn sample_env_hdri_raw(uv: vec2<f32>) -> vec3<f32> {
+    let s = textureSampleLevel(env_tex, env_sampler, vec2<f32>(fract(uv.x), clamp(uv.y, 0.002, 0.998)), 0.0).rgb;
+    let lin = pow(max(s, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let luma = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // Reconstruct bright HDR specular softbox energy from 8-bit equirectangular highlights
+    return lin * (1.0 + 2.6 * pow(clamp(luma, 0.0, 1.0), 2.1));
+}
+
+fn eval_env_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if (frame_u.env_params.w < 0.5) {
+        return eval_studio_ibl(dir, roughness);
+    }
+    let d = normalize(dir);
+    let u = atan2(d.z, d.x) / (2.0 * PI) + 0.5;
+    let v = acos(clamp(d.y, -1.0, 1.0)) / PI;
+    let base_uv = vec2<f32>(u, v);
+    let r2 = roughness * roughness;
+    let spread = r2 * 0.13;
+    var acc = sample_env_hdri_raw(base_uv) * 0.36;
+    if (spread > 0.002) {
+        acc = acc + sample_env_hdri_raw(base_uv + vec2<f32>(spread, spread * 0.5)) * 0.16;
+        acc = acc + sample_env_hdri_raw(base_uv + vec2<f32>(-spread, spread * 0.5)) * 0.16;
+        acc = acc + sample_env_hdri_raw(base_uv + vec2<f32>(spread * 0.65, -spread * 0.65)) * 0.16;
+        acc = acc + sample_env_hdri_raw(base_uv + vec2<f32>(-spread * 0.65, -spread * 0.65)) * 0.16;
+    } else {
+        acc = acc / 0.36;
+    }
+    return acc;
+}
+
 // 9-tap PCF soft shadow lookup from 2048x2048 key-light shadow map
 fn sample_shadow_pcf(world_pos: vec3<f32>, world_n: vec3<f32>, key_dir: vec3<f32>) -> f32 {
     let ndotl = max(dot(world_n, key_dir), 0.0);
@@ -282,15 +315,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
             lo = lo + (kd * albedo / PI + spec) * radiance * n_dot_l * vis;
         }
 
-        // Cinema Studio Multi-Lobe HDR IBL (Diffuse Irradiance + GGX Specular Reflections)
-        let ibl_str = max(frame_u.env_params.y, 0.75);
+        // Cinema Studio Multi-Lobe OR Equirectangular HDRI IBL (Diffuse Irradiance + GGX Specular Reflections)
+        let ibl_str = max(frame_u.env_params.y, 0.0);
         let f_ibl = fresnel_schlick_roughness(n_dot_v, f0, roughness);
         let kd_ibl = (vec3<f32>(1.0) - f_ibl) * (1.0 - metallic);
-        let irradiance = eval_studio_ibl(n, 0.92);
+        let irradiance = eval_env_ibl(n, 0.92);
         let diffuse_ibl = irradiance * albedo * kd_ibl * frame_u.ambient.rgb * (frame_u.ambient.a * 1.45 + 0.35);
 
         let refl = reflect(-v, n);
-        let prefiltered = eval_studio_ibl(refl, roughness);
+        let prefiltered = eval_env_ibl(refl, roughness);
         // Crisp specular reflection on polished metals & varnished wood/paint
         let env_brdf_scale = mix(1.0, 0.32, roughness * roughness);
         let spec_ibl = prefiltered * f_ibl * env_brdf_scale * ibl_str;
@@ -306,8 +339,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> FragOut {
         color = color + obj_u.rim.rgb * fres * obj_u.rim.a;
     }
 
-    // HDR Emissive (glowing neon, hot clutch plate, embers)
-    let em = obj_u.emissive.rgb * obj_u.emissive.a;
+    // HDR Emissive (glowing neon, hot clutch plate, tapered incandescent embers)
+    let em_tex_tint = select(vec3<f32>(1.0), pow(max(tex.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), is_unlit);
+    let em = obj_u.emissive.rgb * em_tex_tint * obj_u.emissive.a;
     color = color + em;
 
     // Optional atmospheric distance fog + subtle volumetric key-light scattering

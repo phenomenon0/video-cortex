@@ -208,6 +208,30 @@ enum Commands {
     /// Run the native zero-dependency stdio JSON-RPC 2.0 MCP server for AI agent tool discovery.
     Mcp,
 
+    /// Launch the unified live Video Cortex Production Studio (Stage 1 Moodboard, Stage 2 Storyboard,
+    /// live GPU Look Specimens, and 1-click NVENC Render + Broadcast QA server).
+    Studio {
+        /// Project / Visual Lab workspace directory containing `moodboard/`, `storyboard/`, and renders.
+        #[arg(long)]
+        project_dir: PathBuf,
+
+        /// Source FilmIr JSON or `.cowrie` path (optional; auto-detected inside `--project-dir` if omitted).
+        #[arg(long)]
+        ir: Option<PathBuf>,
+
+        /// Host bind address (default `0.0.0.0`).
+        #[arg(long, default_value = "0.0.0.0")]
+        host: String,
+
+        /// HTTP port (default `8798`).
+        #[arg(long, default_value_t = 8798)]
+        port: u16,
+
+        /// Project title displayed in the Studio hub.
+        #[arg(long)]
+        title: Option<String>,
+    },
+
     /// Probe headless Vulkan GPU adapter without opening any window.
     Info,
 }
@@ -587,6 +611,49 @@ fn main() -> Result<()> {
         }
         Commands::Mcp => {
             run_mcp_stdio()?;
+        }
+        Commands::Studio {
+            project_dir,
+            ir,
+            host,
+            port,
+            title,
+        } => {
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            if let Ok(env_dir) = std::env::var("VIDEO_CORTEX_PLUGIN_DIR") {
+                candidates.push(PathBuf::from(env_dir).join("tools/studio_server.py"));
+            }
+            candidates.push(PathBuf::from("/home/omen/video-cortex/plugin/tools/studio_server.py"));
+            candidates.push(PathBuf::from("plugin/tools/studio_server.py"));
+            let script = candidates
+                .into_iter()
+                .find(|p| p.is_file())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Could not locate plugin/tools/studio_server.py (set VIDEO_CORTEX_PLUGIN_DIR)"
+                    )
+                })?;
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("video-cortex"));
+            let mut cmd = std::process::Command::new("python3");
+            cmd.arg(&script)
+                .arg("--project-dir")
+                .arg(&project_dir)
+                .arg("--host")
+                .arg(&host)
+                .arg("--port")
+                .arg(port.to_string())
+                .arg("--bin")
+                .arg(&exe);
+            if let Some(ir_p) = &ir {
+                cmd.arg("--ir").arg(ir_p);
+            }
+            if let Some(t) = &title {
+                cmd.arg("--title").arg(t);
+            }
+            let status = cmd.status()?;
+            if !status.success() {
+                bail!("video-cortex studio exited with status {:?}", status.code());
+            }
         }
         Commands::Info => {
             let gpu = HeadlessGpu::new(256, 256, AaConfig::Area)?;

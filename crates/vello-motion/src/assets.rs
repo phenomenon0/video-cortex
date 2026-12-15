@@ -239,25 +239,39 @@ fn fbm(x: f32, y: f32) -> f32 {
 
 /// Generate crisp deterministic procedural cinema textures referenced via `procedural://<name>`:
 /// - `procedural://window_grid` — warm tungsten industrial studio glass pane wall
-/// - `procedural://wood_desk` — warm weathered archival wood workbench/desk
+/// - `procedural://wood_desk` / `wood_desk_normal` / `wood_desk_mr` — weathered archival oiled wood workbench + PBR maps
 /// - `procedural://topo_map` — vintage Italian topographic parchment map with contour lines
 /// - `procedural://blueprint_grid` — vintage drafting vellum/cyanotype mechanical blueprint
 /// - `procedural://steel_door_left` / `procedural://steel_door_right` — riveted weathered steel door with frosted wire window + red emblem
-/// - `procedural://brushed_metal` — anisotropic brushed steel for mechanical clutches/gears
+/// - `procedural://brushed_metal` / `brushed_metal_normal` / `brushed_metal_mr` — anisotropic brushed steel + PBR maps
+/// - `procedural://radial_metal` / `radial_metal_normal` / `radial_metal_mr` — lathe-turned radial machined metal + PBR maps
 /// - `procedural://asphalt` — dark reflective asphalt timeline floor
+/// - `procedural://spark_streak` — tapered incandescent molten spark streak mask
+/// - `procedural://hdri_workshop` / `hdri_daylight` / `hdri_noir` — equirectangular studio HDRI environment maps
 pub fn synthesize_procedural_texture(kind: &str) -> Result<DecodedImage> {
     let name = kind.trim().to_ascii_lowercase();
     match name.as_str() {
         "window_grid" => gen_window_grid(512, 512),
         "wood_desk" => gen_wood_desk(512, 512),
+        "wood_desk_normal" => gen_wood_desk_normal(512, 512),
+        "wood_desk_mr" => gen_wood_desk_mr(512, 512),
         "topo_map" => gen_topo_map(512, 512),
         "blueprint_grid" | "blueprint" => gen_blueprint(512, 512),
         "steel_door_left" => gen_steel_door(512, 512, true),
         "steel_door_right" => gen_steel_door(512, 512, false),
         "brushed_metal" => gen_brushed_metal(512, 512),
+        "brushed_metal_normal" => gen_brushed_metal_normal(512, 512),
+        "brushed_metal_mr" => gen_brushed_metal_mr(512, 512),
+        "radial_metal" => gen_radial_metal(512, 512),
+        "radial_metal_normal" => gen_radial_metal_normal(512, 512),
+        "radial_metal_mr" => gen_radial_metal_mr(512, 512),
         "asphalt" => gen_asphalt(512, 512),
+        "spark_streak" => gen_spark_streak(128, 32),
+        "hdri_workshop" => gen_hdri_env(512, 256, 0),
+        "hdri_daylight" => gen_hdri_env(512, 256, 1),
+        "hdri_noir" => gen_hdri_env(512, 256, 2),
         other => bail!(
-            "Unknown procedural texture `procedural://{other}` (expected window_grid, wood_desk, topo_map, blueprint_grid, steel_door_left, steel_door_right, brushed_metal, asphalt)"
+            "Unknown procedural texture `procedural://{other}` (expected window_grid, wood_desk[_normal|_mr], topo_map, blueprint_grid, steel_door_left, steel_door_right, brushed_metal[_normal|_mr], radial_metal[_normal|_mr], asphalt, spark_streak, hdri_workshop, hdri_daylight, hdri_noir)"
         ),
     }
 }
@@ -526,6 +540,326 @@ fn gen_asphalt(w: u32, h: u32) -> Result<DecodedImage> {
                 rgba[idx + 1] = c;
                 rgba[idx + 2] = (c as f32 * 1.04).min(255.0) as u8;
             }
+            rgba[idx + 3] = 255;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+#[inline]
+fn height_to_normal_map(w: u32, h: u32, heights: &[f32], strength: f32) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let ym = if y == 0 { h - 1 } else { y - 1 };
+        let yp = if y + 1 == h { 0 } else { y + 1 };
+        for x in 0..w {
+            let xm = if x == 0 { w - 1 } else { x - 1 };
+            let xp = if x + 1 == w { 0 } else { x + 1 };
+            let hl = heights[(y * w + xm) as usize];
+            let hr = heights[(y * w + xp) as usize];
+            let hd = heights[(ym * w + x) as usize];
+            let hu = heights[(yp * w + x) as usize];
+            let dx = (hl - hr) * strength;
+            let dy = (hd - hu) * strength;
+            let dz = 1.0_f32;
+            let inv = 1.0 / (dx * dx + dy * dy + dz * dz).sqrt();
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = ((dx * inv * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = ((dy * inv * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = ((dz * inv * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+fn wood_desk_height(u: f32, v: f32) -> (f32, bool) {
+    let n = fbm(u * 4.0, v * 28.0);
+    let rings = ((v * 38.0 + n * 6.5).sin() * 0.5 + 0.5).powf(0.7);
+    let fine = fbm(u * 26.0, v * 90.0) * 0.16;
+    let seam_f = (v * 5.0).fract();
+    let seam = seam_f < 0.015;
+    let h = if seam { 0.08 } else { 0.42 + rings * 0.42 + fine };
+    (h, seam)
+}
+
+fn gen_wood_desk_normal(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut heights = vec![0.0_f32; (w * h) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            heights[(y * w + x) as usize] = wood_desk_height(u, v).0;
+        }
+    }
+    height_to_normal_map(w, h, &heights, 2.4)
+}
+
+fn gen_wood_desk_mr(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            let (ht, seam) = wood_desk_height(u, v);
+            let oil_patch = fbm(u * 6.0 + 2.1, v * 6.0 + 4.3);
+            let ao = if seam { 0.35 } else { (0.78 + ht * 0.22).clamp(0.4, 1.0) };
+            let rough = if seam {
+                0.92
+            } else {
+                (0.32 + (1.0 - ht) * 0.34 + oil_patch * 0.16).clamp(0.24, 0.88)
+            };
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = (ao * 255.0) as u8;
+            rgba[idx + 1] = (rough * 255.0) as u8;
+            rgba[idx + 2] = 0; // dielectric oiled wood
+            rgba[idx + 3] = 255;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+fn gen_brushed_metal_normal(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut heights = vec![0.0_f32; (w * h) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            let streak = fbm(u * 4.0, v * 72.0);
+            let micro = hash2(x / 3, y) * 0.18;
+            heights[(y * w + x) as usize] = streak * 0.82 + micro;
+        }
+    }
+    height_to_normal_map(w, h, &heights, 1.6)
+}
+
+fn gen_brushed_metal_mr(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            let streak = fbm(u * 4.0, v * 64.0);
+            let patina = fbm(u * 9.0 + 5.2, v * 9.0 + 1.3);
+            let ao = (0.82 + streak * 0.18).clamp(0.5, 1.0);
+            let rough = (0.20 + (1.0 - streak) * 0.24 + patina * 0.12).clamp(0.14, 0.62);
+            let metal = (0.88 + streak * 0.10 - patina * 0.08).clamp(0.70, 0.98);
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = (ao * 255.0) as u8;
+            rgba[idx + 1] = (rough * 255.0) as u8;
+            rgba[idx + 2] = (metal * 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+#[inline]
+fn radial_metal_sample(u: f32, v: f32) -> (f32, f32, f32) {
+    let dx = (u - 0.5) * 2.0;
+    let dy = (v - 0.5) * 2.0;
+    let r = (dx * dx + dy * dy).sqrt();
+    let ang = dy.atan2(dx);
+    let grooves = (r * 135.0).sin() * 0.5 + 0.5;
+    let micro_grooves = (r * 340.0 + fbm(dx * 5.0 + 2.0, dy * 5.0 + 3.0) * 2.5).sin() * 0.5 + 0.5;
+    let aniso = (ang * 2.0).cos().abs() * 0.22 + (ang * 6.0).sin() * 0.06;
+    let wear = fbm(dx * 6.5 + 1.1, dy * 6.5 + 4.7);
+    let groove_band = if (r - 0.88).abs() < 0.025 || (r - 0.44).abs() < 0.02 {
+        0.35
+    } else {
+        1.0
+    };
+    let h = (0.35 + grooves * 0.32 + micro_grooves * 0.23 + wear * 0.10) * groove_band;
+    (h, aniso, wear)
+}
+
+fn gen_radial_metal(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            let (ht, aniso, wear) = radial_metal_sample(u, v);
+            let base = (132.0 + ht * 78.0 + aniso * 46.0 - wear * 28.0).clamp(55.0, 245.0);
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = (base * 1.03).clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = (base * 0.99).clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = (base * 0.92).clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+fn gen_radial_metal_normal(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut heights = vec![0.0_f32; (w * h) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            heights[(y * w + x) as usize] = radial_metal_sample(u, v).0;
+        }
+    }
+    height_to_normal_map(w, h, &heights, 2.8)
+}
+
+fn gen_radial_metal_mr(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let v = y as f32 / h as f32;
+        for x in 0..w {
+            let u = x as f32 / w as f32;
+            let (ht, _aniso, wear) = radial_metal_sample(u, v);
+            let ao = (0.58 + ht * 0.42).clamp(0.35, 1.0);
+            let rough = (0.16 + (1.0 - ht) * 0.26 + wear * 0.16).clamp(0.12, 0.58);
+            let metal = (0.94 - wear * 0.14).clamp(0.72, 0.98);
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = (ao * 255.0) as u8;
+            rgba[idx + 1] = (rough * 255.0) as u8;
+            rgba[idx + 2] = (metal * 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+/// Smooth incandescent molten spark streak mask: white-hot core near u=0.82, feathered amber tail toward u=0.
+fn gen_spark_streak(w: u32, h: u32) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        let dy = (v - 0.5) * 2.0;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let width_profile = (0.35 + 0.65 * u.powf(0.6))
+                * (1.0 - ((u - 0.84) / 0.18).max(0.0).powi(2)).max(0.0);
+            let cross = (-(dy * dy) / (2.0 * (0.28 * width_profile.max(0.05)).powi(2))).exp();
+            let head_glow = (-((u - 0.82) * 5.2).powi(2)).exp();
+            let tail_fade = u.powf(1.35) * (1.0 - ((u - 0.88) / 0.12).clamp(0.0, 1.0));
+            let alpha = (cross * (tail_fade * 0.78 + head_glow * 0.95)).clamp(0.0, 1.0);
+            let core = (head_glow * cross).clamp(0.0, 1.0);
+            let r = (255.0 * (0.85 + 0.15 * core)).clamp(0.0, 255.0) as u8;
+            let g = (255.0 * (0.34 + 0.62 * core + 0.15 * u)).clamp(0.0, 255.0) as u8;
+            let b = (255.0 * (0.06 + 0.78 * core * core)).clamp(0.0, 255.0) as u8;
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    DecodedImage::from_rgba(w, h, rgba)
+}
+
+/// Equirectangular procedural cinema HDRI studio map (`preset`: 0=workshop, 1=daylight, 2=noir).
+fn gen_hdri_env(w: u32, h: u32, preset: u8) -> Result<DecodedImage> {
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        let theta = v * std::f32::consts::PI;
+        let sin_t = theta.sin();
+        let dy = theta.cos();
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let phi = (u - 0.5) * std::f32::consts::TAU;
+            let dx = sin_t * phi.cos();
+            let dz = sin_t * phi.sin();
+
+            let up = (dy * 0.5 + 0.5).clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = match preset {
+                1 => {
+                    let sky_lo = [0.46_f32, 0.58, 0.72];
+                    let sky_hi = [0.22_f32, 0.42, 0.76];
+                    let gnd = [0.16_f32, 0.13, 0.11];
+                    let mix_up = ((dy + 0.08) / 0.25).clamp(0.0, 1.0);
+                    let sky_t = dy.clamp(0.0, 1.0).powf(0.6);
+                    let sr = sky_lo[0] + (sky_hi[0] - sky_lo[0]) * sky_t;
+                    let sg = sky_lo[1] + (sky_hi[1] - sky_lo[1]) * sky_t;
+                    let sb = sky_lo[2] + (sky_hi[2] - sky_lo[2]) * sky_t;
+                    (
+                        gnd[0] + (sr - gnd[0]) * mix_up,
+                        gnd[1] + (sg - gnd[1]) * mix_up,
+                        gnd[2] + (sb - gnd[2]) * mix_up,
+                    )
+                }
+                2 => {
+                    let base = 0.04 + 0.11 * up * up;
+                    (base, base * 1.02, base * 1.08)
+                }
+                _ => {
+                    let floor = [0.06_f32, 0.04, 0.03];
+                    let wall = [0.14_f32, 0.11, 0.095];
+                    let ceil = [0.22_f32, 0.18, 0.14];
+                    if up < 0.48 {
+                        let t = up / 0.48;
+                        (
+                            floor[0] + (wall[0] - floor[0]) * t,
+                            floor[1] + (wall[1] - floor[1]) * t,
+                            floor[2] + (wall[2] - floor[2]) * t,
+                        )
+                    } else {
+                        let t = (up - 0.48) / 0.52;
+                        (
+                            wall[0] + (ceil[0] - wall[0]) * t,
+                            wall[1] + (ceil[1] - wall[1]) * t,
+                            wall[2] + (ceil[2] - wall[2]) * t,
+                        )
+                    }
+                }
+            };
+
+            let add_lobe = |r: &mut f32,
+                            g: &mut f32,
+                            b: &mut f32,
+                            lx: f32,
+                            ly: f32,
+                            lz: f32,
+                            pwr: f32,
+                            col: [f32; 3]| {
+                let len = (lx * lx + ly * ly + lz * lz).sqrt().max(1e-5);
+                let d = ((dx * lx + dy * ly + dz * lz) / len).max(0.0).powf(pwr);
+                *r += col[0] * d;
+                *g += col[1] * d;
+                *b += col[2] * d;
+            };
+
+            match preset {
+                1 => {
+                    add_lobe(&mut r, &mut g, &mut b, 0.55, 0.68, 0.48, 38.0, [1.2, 1.05, 0.85]);
+                    add_lobe(&mut r, &mut g, &mut b, -0.65, 0.42, -0.55, 8.0, [0.42, 0.55, 0.72]);
+                }
+                2 => {
+                    add_lobe(&mut r, &mut g, &mut b, 0.65, 0.55, 0.42, 26.0, [1.05, 1.05, 1.08]);
+                    add_lobe(&mut r, &mut g, &mut b, -0.78, 0.25, -0.52, 18.0, [0.75, 0.82, 0.94]);
+                }
+                _ => {
+                    add_lobe(&mut r, &mut g, &mut b, 0.48, 0.76, 0.44, 18.0, [1.15, 0.84, 0.48]);
+                    let pane_grid = if ((u * 18.0).fract() > 0.12) && ((v * 10.0).fract() > 0.14) {
+                        1.0
+                    } else {
+                        0.15
+                    };
+                    add_lobe(
+                        &mut r,
+                        &mut g,
+                        &mut b,
+                        -0.72,
+                        0.36,
+                        -0.58,
+                        12.0,
+                        [0.44 * pane_grid, 0.64 * pane_grid, 0.96 * pane_grid],
+                    );
+                    let strip = (-((dy - 0.08).abs() * 14.0)).exp() * (dz + 0.3).clamp(0.0, 1.0);
+                    r += 0.38 * strip;
+                    g += 0.28 * strip;
+                    b += 0.18 * strip;
+                }
+            }
+
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = (r.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+            rgba[idx + 1] = (g.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+            rgba[idx + 2] = (b.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
             rgba[idx + 3] = 255;
         }
     }
