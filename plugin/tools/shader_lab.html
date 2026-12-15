@@ -1,0 +1,1719 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Shader Lab — Video Cortex Production Studio</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-sidebar: #f7f7f5;
+    --bg-subtle: #f1f1ef;
+    --bg-hover: rgba(55, 53, 47, 0.055);
+    --bg-active: rgba(55, 53, 47, 0.09);
+    --text: #37352f;
+    --text-muted: #787774;
+    --text-faint: #9b9a97;
+    --border: rgba(55, 53, 47, 0.11);
+    --border-strong: rgba(55, 53, 47, 0.22);
+    --accent: #2383e2;
+    --accent-soft: rgba(35, 131, 226, 0.11);
+    --ok-bg: #e7f5ee; --ok-fg: #1d6f42;
+    --warn-bg: #fbf3db; --warn-fg: #8d5c00;
+    --err-bg: #fdebec; --err-fg: #b42318;
+    --pill-study-bg: #eef2f7; --pill-study-fg: #34527a;
+    --pill-st-bg: #f3effb; --pill-st-fg: #5b3b8c;
+    --pill-custom-bg: #e7f5ee; --pill-custom-fg: #1d6f42;
+    --shadow-drawer: -10px 0 36px rgba(15, 15, 15, 0.12);
+    --radius: 8px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  [data-theme="dark"] {
+    --bg: #191919;
+    --bg-sidebar: #202020;
+    --bg-subtle: #262626;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(255, 255, 255, 0.11);
+    --text: #e6e5e1;
+    --text-muted: #9b9a97;
+    --text-faint: #6f6e6b;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.20);
+    --accent: #529cca;
+    --accent-soft: rgba(82, 156, 202, 0.16);
+    --ok-bg: rgba(45, 160, 96, 0.18); --ok-fg: #6bd397;
+    --warn-bg: rgba(235, 179, 5, 0.16); --warn-fg: #f0c24b;
+    --err-bg: rgba(220, 68, 68, 0.18); --err-fg: #f68d8d;
+    --pill-study-bg: rgba(82, 156, 202, 0.16); --pill-study-fg: #8bc2e8;
+    --pill-st-bg: rgba(154, 114, 214, 0.18); --pill-st-fg: #c6a8f2;
+    --pill-custom-bg: rgba(45, 160, 96, 0.18); --pill-custom-fg: #6bd397;
+    --shadow-drawer: -12px 0 42px rgba(0, 0, 0, 0.50);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%; max-width: 100%; overflow-x: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+
+  button, a, input, select, textarea { font: inherit; color: inherit; }
+  button {
+    cursor: pointer; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 11px; font-size: 13px;
+    transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  button:hover:not(:disabled) { background: var(--bg-hover); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+  }
+  button.btn-primary {
+    background: var(--text); color: var(--bg);
+    border-color: var(--text); font-weight: 500;
+  }
+  button.btn-primary:hover:not(:disabled) { opacity: 0.88; background: var(--text); }
+  button.btn-quiet { background: transparent; border-color: transparent; }
+  button.btn-quiet:hover:not(:disabled) { background: var(--bg-hover); }
+
+  input[type="text"], input[type="search"], input[type="number"], select, textarea {
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--bg); padding: 6px 9px; font-size: 13px;
+    max-width: 100%;
+  }
+  input[type="range"] {
+    width: 100%; accent-color: var(--text); cursor: pointer;
+  }
+
+  /* Mobile bar */
+  .mobile-bar {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 14px; background: var(--bg-sidebar);
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 40;
+  }
+  .mobile-bar strong {
+    flex: 1 1 auto; min-width: 0; text-align: center; font-size: 14px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* Shell & quiet 250px sidebar */
+  .shell { display: flex; min-height: 100vh; width: 100%; max-width: 100%; }
+
+  .sidebar {
+    width: 250px; flex: 0 0 250px;
+    background: var(--bg-sidebar); border-right: 1px solid var(--border);
+    padding: 16px 12px 14px; display: flex; flex-direction: column; gap: 14px;
+    position: sticky; top: 0; height: 100vh; overflow: hidden; z-index: 50;
+  }
+  .brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; }
+  .brand-title { font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 11.5px; color: var(--text-muted); }
+
+  .search-wrap { position: relative; }
+  .search-wrap input {
+    width: 100%; padding: 7px 28px 7px 10px; background: var(--bg);
+    font-size: 13px;
+  }
+  .search-clear {
+    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    border: 0; background: transparent; padding: 2px 6px; font-size: 12px;
+    color: var(--text-muted); display: none;
+  }
+  .search-clear.is-shown { display: inline-flex; }
+
+  .sec-label {
+    font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--text-faint);
+    padding: 0 6px; margin-bottom: 4px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .nav-list { display: flex; flex-direction: column; gap: 2px; }
+  .nav-btn {
+    width: 100%; border: 0; justify-content: space-between; text-align: left;
+    padding: 6px 8px; border-radius: 6px; font-size: 13px;
+    background: transparent; color: var(--text);
+  }
+  .nav-btn:hover { background: var(--bg-hover); }
+  .nav-btn.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+  .nav-label-txt {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .nav-count {
+    font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); flex-shrink: 0;
+  }
+  .nav-btn.is-active .nav-count { color: var(--accent); }
+
+  .collections-wrap {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+    border-top: 1px solid var(--border); padding-top: 12px;
+  }
+  .collections-scroll {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px;
+  }
+
+  .sidebar-foot {
+    border-top: 1px solid var(--border); padding-top: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .sidebar-foot a {
+    font-size: 12px; color: var(--text-muted); text-decoration: none;
+    padding: 4px 6px; border-radius: 5px;
+  }
+  .sidebar-foot a:hover { background: var(--bg-hover); color: var(--text); }
+
+  .sidebar-scrim {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.36); z-index: 45;
+  }
+  .sidebar-scrim.is-open { display: block; }
+
+  /* Main canvas */
+  .main { flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-x: hidden; }
+  .canvas { max-width: 1080px; width: 100%; margin: 0 auto; padding: 34px 36px 80px; }
+
+  .page-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; margin-bottom: 18px;
+  }
+  .page-head-copy { flex: 1 1 320px; min-width: 0; }
+  .page-title {
+    margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+  }
+  .page-sub { margin: 0; color: var(--text-muted); font-size: 13.5px; max-width: 68ch; }
+  .page-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .status-strip {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 8px 12px; padding: 9px 12px; margin-bottom: 20px;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--bg-sidebar); font-size: 12.5px; color: var(--text-muted);
+  }
+  .status-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .filter-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
+    background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  }
+
+  /* 3-column responsive shader gallery grid */
+  .shader-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .shader-card {
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--bg); overflow: hidden;
+    display: flex; flex-direction: column;
+    transition: border-color 120ms ease, transform 120ms ease;
+    min-width: 0;
+  }
+  .shader-card:hover { border-color: var(--border-strong); }
+
+  .card-thumb {
+    position: relative; aspect-ratio: 4 / 3; background: #141518;
+    overflow: hidden; border-bottom: 1px solid var(--border);
+  }
+  .card-thumb img {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .card-placeholder {
+    width: 100%; height: 100%; padding: 14px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    background:
+      linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px),
+      radial-gradient(circle at 75% 28%, var(--ph-tint, rgba(120,145,175,0.22)), #131417 72%);
+    background-size: 20px 20px, 20px 20px, 100% 100%;
+    color: rgba(236, 236, 232, 0.88);
+  }
+  .ph-top {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    font-family: var(--font-mono); font-size: 10.5px; color: rgba(230,230,226,0.58);
+  }
+  .ph-mono {
+    font-family: var(--font-mono); font-size: 13px; font-weight: 500;
+    letter-spacing: -0.01em; color: rgba(242,242,238,0.86);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .card-body {
+    padding: 12px 13px 13px; display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto;
+    min-width: 0;
+  }
+  .card-title {
+    margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .card-meta {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    font-size: 11.5px; color: var(--text-muted);
+  }
+  .pill {
+    display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 500; line-height: 1.5;
+  }
+  .pill-study { background: var(--pill-study-bg); color: var(--pill-study-fg); }
+  .pill-shadertoy { background: var(--pill-st-bg); color: var(--pill-st-fg); }
+  .pill-custom { background: var(--pill-custom-bg); color: var(--pill-custom-fg); }
+  .pill-muted { background: var(--bg-subtle); color: var(--text-muted); font-family: var(--font-mono); }
+
+  .card-foot { margin-top: auto; padding-top: 4px; display: flex; gap: 6px; }
+  .card-foot .inspect-btn { width: 100%; font-weight: 500; }
+
+  .empty-state {
+    border: 1px dashed var(--border-strong); border-radius: 10px;
+    padding: 36px 20px; text-align: center; color: var(--text-muted);
+  }
+  .empty-state h2 { margin: 0 0 6px; font-size: 16px; color: var(--text); }
+  .empty-state p { margin: 0 0 14px; font-size: 13px; }
+
+  .pager-bar {
+    margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px; font-size: 12.5px; color: var(--text-muted);
+  }
+
+  /* Side-Peek Workbench Drawer */
+  .drawer-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.34);
+    opacity: 0; pointer-events: none; transition: opacity 160ms ease; z-index: 70;
+  }
+  .drawer-backdrop.is-open { opacity: 1; pointer-events: auto; }
+
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0;
+    width: min(760px, 100vw); max-width: 100vw;
+    background: var(--bg); border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-drawer);
+    transform: translateX(100%); transition: transform 200ms ease;
+    display: flex; flex-direction: column; z-index: 80;
+  }
+  .drawer.is-open { transform: translateX(0); }
+
+  .drawer-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    background: var(--bg-sidebar);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    flex-shrink: 0;
+  }
+  .drawer-head-info { min-width: 0; flex: 1 1 auto; }
+  .drawer-title {
+    margin: 0 0 4px; font-size: 16px; font-weight: 600; line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .drawer-sub {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--text-muted);
+  }
+  .uri-code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--bg-subtle); padding: 1px 6px; border-radius: 4px;
+    border: 1px solid var(--border); max-width: 100%; overflow-wrap: anywhere;
+  }
+
+  .drawer-body {
+    flex: 1 1 auto; overflow-y: auto; padding: 18px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .drawer-body > * { flex: 0 0 auto; }
+
+  /* Preview stage */
+  .preview-box {
+    border: 1px solid var(--border); border-radius: 9px; overflow: hidden;
+    background: var(--bg-sidebar);
+  }
+  .preview-bar {
+    padding: 8px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px;
+  }
+  .preview-meta {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: var(--text-muted);
+  }
+  .status-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0;
+  }
+  .status-dot.is-ok { background: #2da060; }
+  .status-dot.is-busy { background: var(--accent); }
+  .status-dot.is-warn { background: #d4941c; }
+  .status-dot.is-err { background: #cf3d3d; }
+
+  .timing-badge {
+    font-family: var(--font-mono); font-size: 11px;
+    padding: 1px 7px; border-radius: 4px;
+    background: var(--bg); border: 1px solid var(--border); color: var(--text-muted);
+  }
+  .timing-badge.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+
+  .preview-stage {
+    background: #101114; min-height: 220px; max-height: 360px;
+    display: flex; align-items: center; justify-content: center;
+    position: relative; padding: 8px;
+  }
+  .preview-stage img {
+    display: block; max-width: 100%; max-height: 344px; width: auto; height: auto;
+    border-radius: 4px; object-fit: contain;
+  }
+  .preview-empty {
+    padding: 28px 16px; text-align: center; color: rgba(230,230,226,0.72);
+    font-size: 12.5px; max-width: 420px;
+  }
+
+  .err-banner {
+    display: none; padding: 10px 12px; border-top: 1px solid var(--border);
+    background: var(--err-bg); color: var(--err-fg); font-size: 12px;
+  }
+  .err-banner.is-shown { display: block; }
+  .err-banner.is-info { background: var(--warn-bg); color: var(--warn-fg); }
+  .err-banner strong { display: block; margin-bottom: 4px; font-size: 12px; }
+  .err-banner pre {
+    margin: 0; font-family: var(--font-mono); font-size: 11.5px;
+    white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow-y: auto;
+  }
+
+  /* Controls & Uniforms */
+  .wb-section {
+    border: 1px solid var(--border); border-radius: 9px;
+    padding: 13px 14px; background: var(--bg);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .wb-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px;
+  }
+  .wb-section-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .wb-hint { font-size: 11.5px; color: var(--text-muted); }
+
+  .ctrl-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field label {
+    font-size: 11.5px; color: var(--text-muted); font-weight: 500;
+    display: flex; justify-content: space-between; gap: 6px;
+  }
+  .field-val { font-family: var(--font-mono); color: var(--text); }
+  .field select, .field input[type="text"], .field input[type="number"] { width: 100%; }
+
+  .uniforms-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px;
+  }
+  .bool-row {
+    display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sidebar);
+    font-size: 12.5px; cursor: pointer;
+  }
+  .bool-row input { margin: 0; }
+
+  /* GLSL Editor */
+  .code-editor {
+    width: 100%; min-height: 250px; resize: vertical;
+    font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
+    padding: 10px 12px; background: var(--bg-sidebar); tab-size: 2;
+    border: 1px solid var(--border); border-radius: 7px;
+  }
+
+  /* Fork & Apply rows */
+  .inline-form {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .inline-form input[type="text"], .inline-form select {
+    flex: 1 1 200px; min-width: 0;
+  }
+  .check-line {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none;
+  }
+  .check-line input { margin: 0; }
+  .action-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .toast {
+    position: fixed; bottom: 20px; right: 20px;
+    background: var(--text); color: var(--bg);
+    padding: 9px 14px; border-radius: 7px; font-size: 12.5px;
+    opacity: 0; pointer-events: none; transition: opacity 160ms ease; z-index: 120;
+    max-width: calc(100vw - 32px);
+  }
+  .toast.is-shown { opacity: 1; }
+
+  @media (max-width: 1080px) {
+    .shader-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 860px) {
+    .mobile-bar { display: flex; }
+    .sidebar {
+      position: fixed; left: 0; top: 0; bottom: 0;
+      transform: translateX(-100%); transition: transform 180ms ease;
+    }
+    .sidebar.is-open { transform: translateX(0); box-shadow: 0 12px 40px rgba(0,0,0,0.28); }
+    .canvas { padding: 18px 14px 64px; }
+    .page-title { font-size: 21px; }
+    .ctrl-grid { grid-template-columns: minmax(0, 1fr); }
+    .uniforms-grid { grid-template-columns: minmax(0, 1fr); }
+    .drawer-head { padding: 12px 14px; }
+    .drawer-body { padding: 14px; }
+  }
+  @media (max-width: 640px) {
+    .shader-grid { grid-template-columns: minmax(0, 1fr); }
+    .inline-form button { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header class="mobile-bar">
+  <button type="button" id="m-menu" aria-label="Toggle collections sidebar">Collections</button>
+  <strong>Shader Lab</strong>
+  <button type="button" id="m-theme">Dark</button>
+</header>
+
+<div class="sidebar-scrim" id="sidebar-scrim"></div>
+
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Shader library filters">
+    <div class="brand">
+      <div>
+        <div class="brand-title">Shader Lab</div>
+        <div class="brand-sub" id="sb-sub">Inspo &amp; Remix · Vulkan</div>
+      </div>
+      <button type="button" id="theme-btn">Dark</button>
+    </div>
+
+    <div class="search-wrap">
+      <label class="sr-only" for="search-input">Search shaders by title, collection, tags, or uniforms</label>
+      <input id="search-input" type="search" placeholder="Search title, tag, uniform..." autocomplete="off" />
+      <button type="button" class="search-clear" id="search-clear" aria-label="Clear search">×</button>
+    </div>
+
+    <div>
+      <div class="sec-label"><span>Dialect</span></div>
+      <nav class="nav-list" id="dialect-nav" aria-label="Filter by dialect">
+        <button type="button" class="nav-btn is-active" data-dialect="all">
+          <span class="nav-label-txt">All</span>
+          <span class="nav-count" id="cnt-all">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-dialect="glsl_study">
+          <span class="nav-label-txt">GLSL Studies</span>
+          <span class="nav-count" id="cnt-glsl_study">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-dialect="shadertoy">
+          <span class="nav-label-txt">Shadertoy Showcases</span>
+          <span class="nav-count" id="cnt-shadertoy">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-dialect="custom">
+          <span class="nav-label-txt">Custom Forked</span>
+          <span class="nav-count" id="cnt-custom">0</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="collections-wrap">
+      <div class="sec-label">
+        <span>Collections</span>
+        <span id="coll-total-lbl" style="font-family:var(--font-mono);">0</span>
+      </div>
+      <nav class="nav-list collections-scroll" id="collection-nav" aria-label="Filter by collection"></nav>
+    </div>
+
+    <div class="sidebar-foot">
+      <a href="/" target="_top">← Studio Hub</a>
+      <button type="button" class="btn-quiet" id="new-shader-side-btn" style="font-size:12px;padding:4px 7px;">+ New Fork</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="canvas">
+      <div class="page-head">
+        <div class="page-head-copy">
+          <h1 class="page-title" id="gallery-heading">Shader Reference Library</h1>
+          <p class="page-sub">Browse 1,000 GLSL studies &amp; Shadertoy showcases for SDF, lighting, and material inspiration — <strong>Fork &amp; Remix</strong> into bespoke project shaders, or attach an exact match directly.</p>
+        </div>
+        <div class="page-head-actions">
+          <button type="button" class="btn-primary" id="new-shader-btn">+ New Custom Shader</button>
+        </div>
+      </div>
+
+      <div class="status-strip">
+        <div class="status-left">
+          <span id="result-summary">Loading shader library...</span>
+          <span id="active-chips" style="display:inline-flex;gap:6px;flex-wrap:wrap;"></span>
+        </div>
+        <button type="button" id="reset-filters-btn" style="display:none;padding:3px 9px;font-size:12px;">Reset Filters</button>
+      </div>
+
+      <section class="shader-grid" id="shader-grid" aria-label="Shader gallery cards"></section>
+
+      <div class="empty-state" id="empty-state" style="display:none;">
+        <h2 id="empty-title">No matching shaders</h2>
+        <p id="empty-desc">Try clearing the search query or switching collections.</p>
+        <button type="button" id="empty-reset-btn">Show All References</button>
+      </div>
+
+      <div class="pager-bar" id="pager-bar" style="display:none;">
+        <span id="pager-info">Showing 0 of 0</span>
+        <button type="button" id="load-more-btn">Load More (48)</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Live Shader Workbench Side-Peek Drawer -->
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="wb-title">
+  <div class="drawer-head">
+    <div class="drawer-head-info">
+      <h2 class="drawer-title" id="wb-title">Shader Workbench</h2>
+      <div class="drawer-sub">
+        <span class="pill pill-study" id="wb-dialect-pill">GLSL Study</span>
+        <span class="pill pill-muted" id="wb-role-pill">Study Reference</span>
+        <code class="uri-code" id="wb-uri">shader://...</code>
+      </div>
+    </div>
+    <button type="button" id="wb-close" aria-label="Close workbench" style="white-space:nowrap;flex-shrink:0;">Close</button>
+  </div>
+
+  <div class="drawer-body">
+    <!-- RTX 3090 Live Preview -->
+    <section class="preview-box" aria-label="GPU live preview">
+      <div class="preview-bar">
+        <div class="preview-meta">
+          <span class="status-dot" id="pv-dot"></span>
+          <span id="pv-status">Ready to render on RTX 3090</span>
+          <span class="timing-badge" id="pv-timing" style="display:none;">0 ms</span>
+        </div>
+        <button type="button" class="btn-primary" id="render-gpu-btn">Render on GPU</button>
+      </div>
+      <div class="preview-stage" id="pv-stage">
+        <img id="pv-img" alt="GPU rendered shader preview" style="display:none;" />
+        <div class="preview-empty" id="pv-empty">
+          Click <strong>Render on GPU</strong> to compile this GLSL via Naga and render a live frame on headless Vulkan.
+        </div>
+      </div>
+      <div class="err-banner" id="err-banner" role="alert">
+        <strong id="err-title">Naga GLSL Compile Error</strong>
+        <pre id="err-pre"></pre>
+      </div>
+    </section>
+
+    <!-- Live Controls + Uniforms -->
+    <section class="wb-section" aria-label="Preview and uniform controls">
+      <div class="wb-section-head">
+        <h3>Live Render Controls</h3>
+        <span class="wb-hint">Time, Vizvim photochemical look &amp; aspect ratio</span>
+      </div>
+      <div class="ctrl-grid">
+        <div class="field">
+          <label for="ctrl-time"><span>Time (sec)</span><span class="field-val" id="ctrl-time-val">1.20 s</span></label>
+          <input id="ctrl-time" type="range" min="0" max="6" step="0.05" value="1.2" />
+        </div>
+        <div class="field">
+          <label for="ctrl-look"><span>Vizvim Film Look</span></label>
+          <select id="ctrl-look">
+            <option value="none">None (Raw Shader)</option>
+            <option value="kodak_500t">Kodak Vision3 500T</option>
+            <option value="agx_clean">AgX Clean</option>
+            <option value="barry_lyndon">Barry Lyndon Candle</option>
+            <option value="noir_35mm">Noir 35mm B&amp;W</option>
+            <option value="archival_16mm">Archival 16mm</option>
+            <option value="bleach_bypass">Bleach Bypass</option>
+            <option value="anamorphic_teal_amber">Anamorphic Teal &amp; Amber</option>
+            <option value="vhs_98">VHS ’98</option>
+            <option value="banknote_engraving">Banknote Engraving</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ctrl-aspect"><span>Aspect Ratio</span></label>
+          <select id="ctrl-aspect">
+            <option value="4:3">4:3 (640×480)</option>
+            <option value="16:9">16:9 (768×432)</option>
+            <option value="9:16">9:16 (432×768)</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <div class="wb-section-head" style="margin-bottom:8px;">
+          <h3>Reflected Uniforms</h3>
+          <span class="wb-hint" id="uni-count-hint">Auto-detected from GLSL</span>
+        </div>
+        <div class="uniforms-grid" id="uniforms-grid"></div>
+        <div class="wb-hint" id="uniforms-empty" style="display:none;">No custom uniforms declared — driven by <code>uTime</code> / <code>iTime</code> and resolution.</div>
+      </div>
+    </section>
+
+    <!-- Editable GLSL Source -->
+    <section class="wb-section" aria-label="Editable GLSL source">
+      <div class="wb-section-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3>GLSL / WGSL Source</h3>
+          <span class="pill pill-muted" id="code-lines-pill">0 lines</span>
+          <span class="pill pill-custom" id="code-dirty-pill" style="display:none;">Edited</span>
+        </div>
+        <div class="action-row">
+          <button type="button" id="reset-code-btn" style="padding:4px 9px;font-size:12px;">Reset Source</button>
+          <button type="button" id="copy-ir-btn" style="padding:4px 9px;font-size:12px;">Copy FilmIr Snippet</button>
+        </div>
+      </div>
+      <label class="sr-only" for="code-editor">Editable GLSL shader source code</label>
+      <textarea class="code-editor" id="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <div class="wb-hint">Supports <code>Tab</code> / <code>Shift+Tab</code> indentation and <code>Ctrl+Enter</code> (or <code>Cmd+Enter</code>) to render on GPU.</div>
+    </section>
+
+    <!-- Primary Workflow: Fork & Remix -->
+    <section class="wb-section" aria-label="Fork and remix custom shader">
+      <div class="wb-section-head">
+        <h3 id="fork-heading">1. Fork &amp; Remix to Project (Recommended)</h3>
+        <span class="wb-hint">Saves into <code>&lt;project&gt;/shaders/&lt;slug&gt;.glsl</code></span>
+      </div>
+      <div class="wb-hint" id="fork-desc">Use gallery studies as inspiration — fork an editable bespoke shader tailored to your scene's palette, pacing, and safe zones.</div>
+      <div class="inline-form">
+        <label class="sr-only" for="fork-slug">Custom shader slug</label>
+        <input id="fork-slug" type="text" placeholder="bespoke_shader_slug" />
+        <button type="button" class="btn-primary" id="save-fork-btn">Fork &amp; Remix</button>
+      </div>
+    </section>
+
+    <!-- Apply to Active FilmIr Scene -->
+    <section class="wb-section" aria-label="Apply shader to film scene">
+      <div class="wb-section-head">
+        <h3 id="apply-heading">2. Apply to Active Film Scene</h3>
+        <span class="wb-hint">Writes <code>scene.shader</code> into <code>storyboard/directed_film.json</code></span>
+      </div>
+      <div class="wb-hint" id="apply-desc">Use direct attachment when a study already matches your shot verbatim, or fork first to build a bespoke version.</div>
+      <div class="inline-form">
+        <label class="sr-only" for="scene-select">Target film scene</label>
+        <select id="scene-select"></select>
+        <button type="button" id="apply-scene-btn">Attach Directly (Exact Match)</button>
+      </div>
+      <div class="action-row">
+        <label class="check-line">
+          <input type="checkbox" id="apply-inline-chk" />
+          <span>Embed edited GLSL inline</span>
+        </label>
+        <label class="check-line">
+          <input type="checkbox" id="apply-refresh-chk" />
+          <span>Refresh GPU storyboard after apply</span>
+        </label>
+      </div>
+    </section>
+  </div>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  const PAGE_SIZE = 48;
+  const ASPECT_DIMS = {
+    "4:3": { w: 640, h: 480 },
+    "16:9": { w: 768, h: 432 },
+    "9:16": { w: 432, h: 768 },
+  };
+  const STARTER_GLSL = `#version 300 es
+// Custom Bespoke Shader | Video Cortex Shader Lab
+precision highp float;
+precision highp int;
+
+uniform vec2 uResolution;
+uniform float uTime;
+uniform int uLightMode;
+uniform int uCamMode;
+uniform float uOpen;
+
+out vec4 fragColor;
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
+  float zoom = (uCamMode == 1) ? 0.45 : 1.0;
+  vec2 p = uv * zoom;
+
+  float t = uTime * 0.8 + uOpen * 3.14159;
+  float r = length(p);
+  float rings = 0.5 + 0.5 * sin(r * 18.0 - t * 2.5);
+  float glow = exp(-r * 2.6);
+
+  vec3 warm = vec3(0.92, 0.56, 0.28);
+  vec3 cool = vec3(0.18, 0.42, 0.66);
+  vec3 tint = (uLightMode == 1) ? vec3(0.75) :
+              (uLightMode == 2) ? warm * 1.15 :
+              (uLightMode == 3) ? cool * 1.25 : mix(cool, warm, rings);
+
+  vec3 col = mix(vec3(0.05, 0.06, 0.08), tint, glow * (0.45 + 0.55 * rings));
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+  const state = {
+    q: "",
+    dialect: "all",
+    collection: "",
+    offset: 0,
+    total: 0,
+    filtered: 0,
+    hasMore: false,
+    items: [],
+    collections: [],
+    dialectCounts: { all: 0, glsl_study: 0, shadertoy: 0, custom: 0 },
+    scenes: [],
+    selectedLook: "none",
+    active: null, // current workbench shader object
+    originalSource: "",
+    uniformValues: {},
+    renderSeq: 0,
+  };
+
+  const els = {
+    sidebar: document.getElementById("sidebar"),
+    scrim: document.getElementById("sidebar-scrim"),
+    search: document.getElementById("search-input"),
+    searchClear: document.getElementById("search-clear"),
+    dialectNav: document.getElementById("dialect-nav"),
+    collNav: document.getElementById("collection-nav"),
+    collTotal: document.getElementById("coll-total-lbl"),
+    sbSub: document.getElementById("sb-sub"),
+    heading: document.getElementById("gallery-heading"),
+    summary: document.getElementById("result-summary"),
+    chips: document.getElementById("active-chips"),
+    resetBtn: document.getElementById("reset-filters-btn"),
+    grid: document.getElementById("shader-grid"),
+    empty: document.getElementById("empty-state"),
+    emptyTitle: document.getElementById("empty-title"),
+    emptyDesc: document.getElementById("empty-desc"),
+    pagerBar: document.getElementById("pager-bar"),
+    pagerInfo: document.getElementById("pager-info"),
+    loadMoreBtn: document.getElementById("load-more-btn"),
+    drawer: document.getElementById("drawer"),
+    drawerBackdrop: document.getElementById("drawer-backdrop"),
+    wbTitle: document.getElementById("wb-title"),
+    wbDialectPill: document.getElementById("wb-dialect-pill"),
+    wbRolePill: document.getElementById("wb-role-pill"),
+    wbUri: document.getElementById("wb-uri"),
+    pvDot: document.getElementById("pv-dot"),
+    pvStatus: document.getElementById("pv-status"),
+    pvTiming: document.getElementById("pv-timing"),
+    pvImg: document.getElementById("pv-img"),
+    pvEmpty: document.getElementById("pv-empty"),
+    errBanner: document.getElementById("err-banner"),
+    errTitle: document.getElementById("err-title"),
+    errPre: document.getElementById("err-pre"),
+    renderGpuBtn: document.getElementById("render-gpu-btn"),
+    ctrlTime: document.getElementById("ctrl-time"),
+    ctrlTimeVal: document.getElementById("ctrl-time-val"),
+    ctrlLook: document.getElementById("ctrl-look"),
+    ctrlAspect: document.getElementById("ctrl-aspect"),
+    uniGrid: document.getElementById("uniforms-grid"),
+    uniEmpty: document.getElementById("uniforms-empty"),
+    uniCountHint: document.getElementById("uni-count-hint"),
+    codeEditor: document.getElementById("code-editor"),
+    codeLinesPill: document.getElementById("code-lines-pill"),
+    codeDirtyPill: document.getElementById("code-dirty-pill"),
+    forkHeading: document.getElementById("fork-heading"),
+    forkDesc: document.getElementById("fork-desc"),
+    forkSlug: document.getElementById("fork-slug"),
+    saveForkBtn: document.getElementById("save-fork-btn"),
+    applyHeading: document.getElementById("apply-heading"),
+    applyDesc: document.getElementById("apply-desc"),
+    sceneSelect: document.getElementById("scene-select"),
+    applySceneBtn: document.getElementById("apply-scene-btn"),
+    applyInlineChk: document.getElementById("apply-inline-chk"),
+    applyRefreshChk: document.getElementById("apply-refresh-chk"),
+    toast: document.getElementById("toast"),
+  };
+
+  function toast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add("is-shown");
+    clearTimeout(els.toast._t);
+    els.toast._t = setTimeout(() => els.toast.classList.remove("is-shown"), 2800);
+  }
+
+  function escHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function formatCollectionLabel(slug) {
+    if (!slug) return "All Collections";
+    if (slug === "custom") return "Custom Forked";
+    return slug.replace(/^vfx_/, "VFX · ").replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  function dialectMeta(d) {
+    if (d === "shadertoy") return { label: "Shadertoy", cls: "pill-shadertoy" };
+    if (d === "custom") return { label: "Custom Fork", cls: "pill-custom" };
+    if (d === "wgsl") return { label: "WGSL", cls: "pill-study" };
+    return { label: "GLSL Study", cls: "pill-study" };
+  }
+
+  function collectionTint(coll) {
+    let h = 0;
+    const str = String(coll || "study");
+    for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) % 360;
+    return `hsla(${h}, 26%, 46%, 0.24)`;
+  }
+
+  function slugFromId(id) {
+    const tail = String(id || "custom_shader").split("/").pop() || "custom_shader";
+    return tail.replace(/[^a-z0-9_-]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase();
+  }
+
+  /* Theme handling */
+  function applyTheme(theme) {
+    const t = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    const lbl = t === "dark" ? "Light" : "Dark";
+    document.getElementById("theme-btn").textContent = lbl;
+    document.getElementById("m-theme").textContent = lbl;
+    try { localStorage.setItem("vc_theme", t); } catch (_) {}
+  }
+  function toggleTheme() {
+    const cur = document.documentElement.getAttribute("data-theme");
+    applyTheme(cur === "dark" ? "light" : "dark");
+  }
+  document.getElementById("theme-btn").addEventListener("click", toggleTheme);
+  document.getElementById("m-theme").addEventListener("click", toggleTheme);
+  window.addEventListener("message", (ev) => {
+    if (ev.data && ev.data.type === "vc:theme") applyTheme(ev.data.theme);
+  });
+  try {
+    const savedTheme = localStorage.getItem("vc_theme");
+    if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
+  } catch (_) {}
+
+  /* Mobile sidebar drawer */
+  function setMobileSidebar(open) {
+    els.sidebar.classList.toggle("is-open", open);
+    els.scrim.classList.toggle("is-open", open);
+  }
+  document.getElementById("m-menu").addEventListener("click", () => {
+    setMobileSidebar(!els.sidebar.classList.contains("is-open"));
+  });
+  els.scrim.addEventListener("click", () => setMobileSidebar(false));
+
+  /* Load project metadata (scenes + default look) */
+  async function loadProjectMeta() {
+    try {
+      const res = await fetch("/api/project");
+      if (!res.ok) return;
+      const proj = await res.json();
+      state.scenes = Array.isArray(proj.scenes) ? proj.scenes : [];
+      if (proj.selected_look) state.selectedLook = proj.selected_look;
+      renderSceneOptions();
+    } catch (_) {}
+  }
+
+  function renderSceneOptions() {
+    const sel = els.sceneSelect;
+    const prev = sel.value;
+    if (!state.scenes.length) {
+      sel.innerHTML = `<option value="">No FilmIr scenes detected in project</option>`;
+      els.applySceneBtn.disabled = true;
+      return;
+    }
+    els.applySceneBtn.disabled = false;
+    sel.innerHTML = state.scenes.map((sc) => {
+      const tag = sc.has_shader ? " [shader active]" : "";
+      const lbl = `${String(sc.index || "").padStart(2, "0")} · ${sc.title || sc.id}${tag}`;
+      return `<option value="${escHtml(sc.id)}">${escHtml(lbl)}</option>`;
+    }).join("");
+    if (prev && state.scenes.some((s) => s.id === prev)) sel.value = prev;
+  }
+
+  /* Catalog fetching & rendering */
+  async function fetchCatalog(append) {
+    const targetOffset = append ? state.offset : 0;
+    const params = new URLSearchParams({
+      q: state.q,
+      dialect: state.dialect,
+      collection: state.collection,
+      offset: String(targetOffset),
+      limit: String(PAGE_SIZE),
+    });
+    if (!append) {
+      els.summary.textContent = "Filtering shader library...";
+    } else {
+      els.loadMoreBtn.disabled = true;
+      els.loadMoreBtn.textContent = "Loading...";
+    }
+    try {
+      const res = await fetch(`/api/shaders/catalog?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.total = data.total || 0;
+      state.filtered = data.filtered || 0;
+      state.hasMore = Boolean(data.has_more);
+      state.collections = Array.isArray(data.collections) ? data.collections : [];
+      state.dialectCounts = data.dialect_counts || state.dialectCounts;
+      const batch = Array.isArray(data.items) ? data.items : [];
+      if (append) {
+        state.items = state.items.concat(batch);
+      } else {
+        state.items = batch;
+      }
+      state.offset = state.items.length;
+
+      renderSidebarCounts();
+      renderCollections();
+      renderGalleryHeader();
+      renderGrid(append ? batch : state.items, append);
+      renderPager();
+    } catch (err) {
+      els.summary.textContent = `Could not load shader catalog (${err.message})`;
+    } finally {
+      els.loadMoreBtn.disabled = false;
+    }
+  }
+
+  function renderSidebarCounts() {
+    const dc = state.dialectCounts;
+    document.getElementById("cnt-all").textContent = (dc.all || 0).toLocaleString();
+    document.getElementById("cnt-glsl_study").textContent = (dc.glsl_study || 0).toLocaleString();
+    document.getElementById("cnt-shadertoy").textContent = (dc.shadertoy || 0).toLocaleString();
+    document.getElementById("cnt-custom").textContent = (dc.custom || 0).toLocaleString();
+    els.sbSub.textContent = `${(dc.all || 0).toLocaleString()} studies · Vulkan`;
+
+    els.dialectNav.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.dialect === state.dialect);
+    });
+  }
+
+  function renderCollections() {
+    const totalInDialect = state.collections.reduce((acc, c) => acc + (c.count || 0), 0);
+    els.collTotal.textContent = String(state.collections.length);
+    const html = [
+      `<button type="button" class="nav-btn ${state.collection === "" ? "is-active" : ""}" data-coll="">` +
+        `<span class="nav-label-txt">All Collections</span>` +
+        `<span class="nav-count">${totalInDialect.toLocaleString()}</span>` +
+      `</button>`,
+    ];
+    for (const c of state.collections) {
+      const active = state.collection === c.name ? "is-active" : "";
+      html.push(
+        `<button type="button" class="nav-btn ${active}" data-coll="${escHtml(c.name)}">` +
+          `<span class="nav-label-txt">${escHtml(formatCollectionLabel(c.name))}</span>` +
+          `<span class="nav-count">${c.count}</span>` +
+        `</button>`
+      );
+    }
+    els.collNav.innerHTML = html.join("");
+    els.collNav.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.collection = btn.dataset.coll || "";
+        setMobileSidebar(false);
+        fetchCatalog(false);
+      });
+    });
+  }
+
+  function renderGalleryHeader() {
+    if (state.collection) {
+      els.heading.textContent = formatCollectionLabel(state.collection);
+    } else if (state.dialect === "custom") {
+      els.heading.textContent = "Custom Forked Shaders";
+    } else if (state.dialect === "shadertoy") {
+      els.heading.textContent = "Shadertoy Showcases";
+    } else {
+      els.heading.textContent = "Shader Reference Library";
+    }
+
+    els.summary.textContent = `Showing ${state.items.length.toLocaleString()} of ${state.filtered.toLocaleString()} matching (${state.total.toLocaleString()} total · ${state.collections.length} collections)`;
+
+    const chips = [];
+    if (state.dialect !== "all") chips.push(`<span class="filter-chip">Dialect: ${escHtml(dialectMeta(state.dialect).label)}</span>`);
+    if (state.collection) chips.push(`<span class="filter-chip">Collection: ${escHtml(formatCollectionLabel(state.collection))}</span>`);
+    if (state.q) chips.push(`<span class="filter-chip">Query: “${escHtml(state.q)}”</span>`);
+    els.chips.innerHTML = chips.join("");
+    els.resetBtn.style.display = chips.length ? "inline-flex" : "none";
+  }
+
+  function buildPlaceholderHtml(item) {
+    const dm = dialectMeta(item.dialect);
+    const tint = collectionTint(item.collection);
+    const shortId = String(item.id || "").split("/").pop() || item.title;
+    return (
+      `<div class="card-placeholder" style="--ph-tint:${tint};">` +
+        `<div class="ph-top"><span>${escHtml(item.collection)}</span><span>${escHtml(dm.label)}</span></div>` +
+        `<div class="ph-mono">${escHtml(shortId)}</div>` +
+      `</div>`
+    );
+  }
+
+  function buildCardHtml(item) {
+    const dm = dialectMeta(item.dialect);
+    const uCount = Array.isArray(item.uniforms) ? item.uniforms.length : 0;
+    const uLabel = uCount === 0 ? "Time only" : `${uCount} uniform${uCount === 1 ? "" : "s"}`;
+    const mediaHtml = item.preview_url
+      ? `<img src="${escHtml(item.preview_url)}" alt="${escHtml(item.title)}" loading="lazy" data-fallback-id="${escHtml(item.id)}" />`
+      : buildPlaceholderHtml(item);
+    return (
+      `<article class="shader-card">` +
+        `<div class="card-thumb">${mediaHtml}</div>` +
+        `<div class="card-body">` +
+          `<h2 class="card-title">${escHtml(item.title)}</h2>` +
+          `<div class="card-meta">` +
+            `<span>${escHtml(formatCollectionLabel(item.collection))}</span>` +
+            `<span class="pill ${dm.cls}">${escHtml(dm.label)}</span>` +
+            `<span class="pill pill-muted">${escHtml(uLabel)}</span>` +
+          `</div>` +
+          `<div class="card-foot">` +
+            `<button type="button" class="inspect-btn" data-inspect="${escHtml(item.id)}">Inspect &amp; Edit</button>` +
+          `</div>` +
+        `</div>` +
+      `</article>`
+    );
+  }
+
+  function wireCardEvents(root) {
+    root.querySelectorAll("[data-inspect]").forEach((btn) => {
+      if (btn._wired) return;
+      btn._wired = true;
+      btn.addEventListener("click", () => openShaderWorkbench(btn.dataset.inspect));
+    });
+    root.querySelectorAll("img[data-fallback-id]").forEach((img) => {
+      if (img._wired) return;
+      img._wired = true;
+      img.addEventListener("error", () => {
+        const match = state.items.find((x) => x.id === img.dataset.fallbackId);
+        const parent = img.parentElement;
+        if (parent && match) parent.innerHTML = buildPlaceholderHtml(match);
+      });
+    });
+  }
+
+  function renderGrid(batch, append) {
+    if (!append) els.grid.innerHTML = "";
+    if (!state.items.length) {
+      els.empty.style.display = "block";
+      if (state.total === 0) {
+        els.emptyTitle.textContent = "Shader gallery catalog not indexed yet";
+        els.emptyDesc.textContent = "Create a custom shader with “+ New Custom Shader” or generate shaders/gallery/catalog.json.";
+      } else {
+        els.emptyTitle.textContent = "No shaders match these filters";
+        els.emptyDesc.textContent = "Try a broader search term or switch back to All Collections.";
+      }
+      return;
+    }
+    els.empty.style.display = "none";
+    const frag = document.createElement("template");
+    frag.innerHTML = batch.map(buildCardHtml).join("");
+    els.grid.appendChild(frag.content);
+    wireCardEvents(els.grid);
+  }
+
+  function renderPager() {
+    if (!state.items.length) {
+      els.pagerBar.style.display = "none";
+      return;
+    }
+    els.pagerBar.style.display = "flex";
+    els.pagerInfo.textContent = `Loaded ${state.items.length.toLocaleString()} of ${state.filtered.toLocaleString()} shaders`;
+    if (state.hasMore) {
+      const rem = Math.min(PAGE_SIZE, state.filtered - state.items.length);
+      els.loadMoreBtn.style.display = "inline-flex";
+      els.loadMoreBtn.textContent = `Load More (${rem})`;
+    } else {
+      els.loadMoreBtn.style.display = "none";
+    }
+  }
+
+  /* Filter interactions */
+  let searchTimer = null;
+  els.search.addEventListener("input", () => {
+    state.q = els.search.value.trim();
+    els.searchClear.classList.toggle("is-shown", Boolean(state.q));
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => fetchCatalog(false), 120);
+  });
+  els.searchClear.addEventListener("click", () => {
+    els.search.value = "";
+    state.q = "";
+    els.searchClear.classList.remove("is-shown");
+    fetchCatalog(false);
+  });
+  els.dialectNav.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.dialect = btn.dataset.dialect || "all";
+      if (state.dialect === "custom" && state.collection && state.collection !== "custom") {
+        state.collection = "";
+      }
+      setMobileSidebar(false);
+      fetchCatalog(false);
+    });
+  });
+  function resetFilters() {
+    state.q = "";
+    state.dialect = "all";
+    state.collection = "";
+    els.search.value = "";
+    els.searchClear.classList.remove("is-shown");
+    fetchCatalog(false);
+  }
+  els.resetBtn.addEventListener("click", resetFilters);
+  document.getElementById("empty-reset-btn").addEventListener("click", resetFilters);
+  els.loadMoreBtn.addEventListener("click", () => fetchCatalog(true));
+
+  /* Workbench Drawer */
+  function openDrawer() {
+    els.drawer.classList.add("is-open");
+    els.drawerBackdrop.classList.add("is-open");
+  }
+  function closeDrawer() {
+    els.drawer.classList.remove("is-open");
+    els.drawerBackdrop.classList.remove("is-open");
+  }
+  document.getElementById("wb-close").addEventListener("click", closeDrawer);
+  els.drawerBackdrop.addEventListener("click", closeDrawer);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (els.drawer.classList.contains("is-open")) closeDrawer();
+      else setMobileSidebar(false);
+    }
+  });
+
+  function updateWorkbenchModeUI() {
+    const act = state.active;
+    if (!act) return;
+    const isCustom = Boolean(act.is_custom);
+    const dirty = els.codeEditor.value !== state.originalSource;
+    const lines = els.codeEditor.value.split("\n").length;
+
+    els.wbTitle.textContent = act.title || "Untitled Shader";
+    const dm = dialectMeta(act.dialect);
+    els.wbDialectPill.textContent = dm.label;
+    els.wbDialectPill.className = `pill ${dm.cls}`;
+    els.wbRolePill.textContent = isCustom ? "Bespoke Project Shader" : "Study Reference";
+    els.wbRolePill.className = isCustom ? "pill pill-custom" : "pill pill-muted";
+    els.wbUri.textContent = act.src_uri || `shader://${act.id}`;
+    els.codeLinesPill.textContent = `${lines} lines`;
+    els.codeDirtyPill.style.display = dirty ? "inline-flex" : "none";
+
+    if (isCustom) {
+      els.forkHeading.textContent = "1. Save Bespoke Project Shader";
+      els.forkDesc.textContent = "Updates your custom GLSL file in <project>/shaders/ so FilmIr scenes stay clean and versioned.";
+      els.saveForkBtn.textContent = "Save Custom Fork";
+      els.saveForkBtn.className = "btn-primary";
+      els.applyHeading.textContent = "2. Apply Bespoke Shader to Scene";
+      els.applyDesc.textContent = "Wires this custom shader and its current uniform settings into storyboard/directed_film.json.";
+      els.applySceneBtn.textContent = "Apply to Scene";
+      els.applySceneBtn.className = "btn-primary";
+    } else {
+      els.forkHeading.textContent = "1. Fork & Remix to Project (Recommended)";
+      els.forkDesc.textContent = "Use gallery studies as inspiration — fork an editable copy into <project>/shaders/ to tailor palette, timing, and safe zones.";
+      els.saveForkBtn.textContent = "Fork & Remix";
+      els.saveForkBtn.className = "btn-primary";
+      els.applyHeading.textContent = "2. Attach Study to Scene (Exact Match)";
+      els.applyDesc.textContent = "Attach this gallery shader directly when it already matches your shot verbatim; Fork & Remix above for bespoke edits.";
+      els.applySceneBtn.textContent = "Attach Directly (Exact Match)";
+      els.applySceneBtn.className = "";
+    }
+    if (dirty && !isCustom) {
+      els.applyInlineChk.checked = true;
+    }
+  }
+
+  function defaultUniformValue(u) {
+    const name = u.name;
+    const t = String(u.type || "float").toLowerCase();
+    if (name === "uLightMode" || name === "uCamMode") return 0;
+    if (t === "bool") return 0;
+    if (t === "int" || t === "uint") return 0;
+    if (name === "uOpen" || name === "uSlide") return 0.5;
+    if (t === "float") return 0.5;
+    return null;
+  }
+
+  function renderUniformControls(uniforms) {
+    const list = Array.isArray(uniforms) ? uniforms : [];
+    const prevVals = Object.assign({}, state.uniformValues);
+    const nextVals = {};
+    els.uniGrid.innerHTML = "";
+
+    const editable = list.filter((u) => {
+      const t = String(u.type || "float").toLowerCase();
+      return ["float", "int", "uint", "bool"].includes(t);
+    });
+    const vecUniforms = list.filter((u) => !editable.includes(u));
+
+    els.uniCountHint.textContent = list.length
+      ? `${list.length} custom uniform${list.length === 1 ? "" : "s"} reflected`
+      : "No custom uniforms";
+
+    if (!list.length) {
+      els.uniEmpty.style.display = "block";
+      state.uniformValues = {};
+      return;
+    }
+    els.uniEmpty.style.display = "none";
+
+    for (const u of editable) {
+      const name = u.name;
+      const t = String(u.type || "float").toLowerCase();
+      const val = Object.prototype.hasOwnProperty.call(prevVals, name)
+        ? prevVals[name]
+        : defaultUniformValue(u);
+      nextVals[name] = val;
+
+      const wrap = document.createElement("div");
+      wrap.className = "field";
+
+      if (name === "uLightMode") {
+        wrap.innerHTML =
+          `<label for="uni-${escHtml(name)}"><span>${escHtml(name)}</span><span class="field-val">int</span></label>` +
+          `<select id="uni-${escHtml(name)}">` +
+            `<option value="0">0 · Hero</option>` +
+            `<option value="1">1 · Neutral</option>` +
+            `<option value="2">2 · Grazing</option>` +
+            `<option value="3">3 · Backlit</option>` +
+          `</select>`;
+        const sel = wrap.querySelector("select");
+        sel.value = String(val);
+        sel.addEventListener("change", () => {
+          state.uniformValues[name] = parseInt(sel.value, 10) || 0;
+          triggerGpuRender();
+        });
+      } else if (name === "uCamMode") {
+        wrap.innerHTML =
+          `<label for="uni-${escHtml(name)}"><span>${escHtml(name)}</span><span class="field-val">int</span></label>` +
+          `<select id="uni-${escHtml(name)}">` +
+            `<option value="0">0 · Hero</option>` +
+            `<option value="1">1 · Closeup 2.5x</option>` +
+          `</select>`;
+        const sel = wrap.querySelector("select");
+        sel.value = String(val);
+        sel.addEventListener("change", () => {
+          state.uniformValues[name] = parseInt(sel.value, 10) || 0;
+          triggerGpuRender();
+        });
+      } else if (t === "bool") {
+        const checked = Boolean(val) && val !== 0;
+        wrap.innerHTML =
+          `<label><span>${escHtml(name)}</span><span class="field-val">bool</span></label>` +
+          `<label class="bool-row">` +
+            `<input type="checkbox" id="uni-${escHtml(name)}" ${checked ? "checked" : ""} />` +
+            `<span id="uni-lbl-${escHtml(name)}">${checked ? "Enabled (1)" : "Disabled (0)"}</span>` +
+          `</label>`;
+        const chk = wrap.querySelector("input");
+        const lbl = wrap.querySelector(`#uni-lbl-${CSS.escape(name)}`);
+        chk.addEventListener("change", () => {
+          state.uniformValues[name] = chk.checked ? 1 : 0;
+          if (lbl) lbl.textContent = chk.checked ? "Enabled (1)" : "Disabled (0)";
+          triggerGpuRender();
+        });
+      } else if (t === "int" || t === "uint") {
+        wrap.innerHTML =
+          `<label for="uni-${escHtml(name)}"><span>${escHtml(name)}</span><span class="field-val">${escHtml(t)}</span></label>` +
+          `<input id="uni-${escHtml(name)}" type="number" step="1" min="${t === "uint" ? 0 : -8}" max="32" value="${Number(val) || 0}" />`;
+        const inp = wrap.querySelector("input");
+        inp.addEventListener("change", () => {
+          state.uniformValues[name] = parseInt(inp.value, 10) || 0;
+          triggerGpuRender();
+        });
+      } else {
+        const fval = Number.isFinite(Number(val)) ? Number(val) : 0.5;
+        wrap.innerHTML =
+          `<label for="uni-${escHtml(name)}"><span>${escHtml(name)}</span><span class="field-val" id="uni-val-${escHtml(name)}">${fval.toFixed(2)}</span></label>` +
+          `<input id="uni-${escHtml(name)}" type="range" min="0" max="1" step="0.01" value="${fval}" />`;
+        const rng = wrap.querySelector("input");
+        const readout = wrap.querySelector(`#uni-val-${CSS.escape(name)}`);
+        rng.addEventListener("input", () => {
+          const v = parseFloat(rng.value);
+          state.uniformValues[name] = v;
+          if (readout) readout.textContent = v.toFixed(2);
+        });
+        rng.addEventListener("change", () => triggerGpuRender());
+      }
+      els.uniGrid.appendChild(wrap);
+    }
+
+    for (const u of vecUniforms) {
+      const wrap = document.createElement("div");
+      wrap.className = "field";
+      wrap.innerHTML =
+        `<label><span>${escHtml(u.name)}</span><span class="field-val">${escHtml(u.type)}</span></label>` +
+        `<div class="wb-hint" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg-sidebar);">Shader default vector (override in FilmIr JSON)</div>`;
+      els.uniGrid.appendChild(wrap);
+    }
+
+    state.uniformValues = nextVals;
+  }
+
+  function setPreviewState(kind, text, timingText) {
+    els.pvDot.className = "status-dot" + (kind ? ` is-${kind}` : "");
+    els.pvStatus.textContent = text;
+    if (timingText) {
+      els.pvTiming.style.display = "inline-block";
+      els.pvTiming.textContent = timingText;
+      els.pvTiming.className = "timing-badge" + (kind === "ok" ? " ok" : "");
+    } else {
+      els.pvTiming.style.display = "none";
+    }
+  }
+
+  function showErrorBanner(title, message, isInfo) {
+    if (!message) {
+      els.errBanner.classList.remove("is-shown", "is-info");
+      return;
+    }
+    els.errTitle.textContent = title;
+    els.errPre.textContent = message;
+    els.errBanner.classList.add("is-shown");
+    els.errBanner.classList.toggle("is-info", Boolean(isInfo));
+  }
+
+  async function openShaderWorkbench(shaderId) {
+    openDrawer();
+    setPreviewState("busy", "Loading shader source...", null);
+    showErrorBanner("", "", false);
+    els.pvImg.style.display = "none";
+    els.pvEmpty.style.display = "block";
+    els.pvEmpty.textContent = "Loading GLSL source...";
+
+    try {
+      const res = await fetch(`/api/shaders/source?id=${encodeURIComponent(shaderId)}`);
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setPreviewState("err", "Failed loading shader", null);
+        showErrorBanner("Load Error", data.error || `HTTP ${res.status}`, false);
+        return;
+      }
+      state.active = data;
+      state.originalSource = data.source || "";
+      state.uniformValues = {};
+      els.codeEditor.value = state.originalSource;
+      els.applyInlineChk.checked = false;
+
+      const baseSlug = slugFromId(data.id);
+      els.forkSlug.value = data.is_custom ? baseSlug : `${baseSlug}_remix`;
+
+      if (data.preview_url) {
+        els.pvImg.src = data.preview_url;
+        els.pvImg.style.display = "block";
+        els.pvEmpty.style.display = "none";
+      }
+
+      renderUniformControls(data.uniforms || []);
+      updateWorkbenchModeUI();
+      triggerGpuRender();
+    } catch (err) {
+      setPreviewState("err", "Server unreachable", null);
+      showErrorBanner("Network Error", err.message, false);
+    }
+  }
+
+  function openNewCustomShader() {
+    const slug = `custom_study_${Date.now().toString().slice(-4)}`;
+    state.active = {
+      id: `custom/${slug}`,
+      title: "New Custom Shader",
+      collection: "custom",
+      dialect: "custom",
+      is_custom: true,
+      src_uri: `shaders/${slug}.glsl`,
+      preview_url: "",
+      uniforms: [
+        { name: "uLightMode", type: "int" },
+        { name: "uCamMode", type: "int" },
+        { name: "uOpen", type: "float" },
+      ],
+    };
+    state.originalSource = STARTER_GLSL;
+    state.uniformValues = {};
+    els.codeEditor.value = STARTER_GLSL;
+    els.forkSlug.value = slug;
+    els.applyInlineChk.checked = true;
+    els.pvImg.style.display = "none";
+    els.pvEmpty.style.display = "block";
+    els.pvEmpty.innerHTML = "Starter GLSL ES 3.00 template ready — edit or paste <code>shader-art-coding</code> GLSL, then click <strong>Render on GPU</strong>.";
+    showErrorBanner("", "", false);
+    renderUniformControls(state.active.uniforms);
+    updateWorkbenchModeUI();
+    openDrawer();
+    triggerGpuRender();
+  }
+  document.getElementById("new-shader-btn").addEventListener("click", openNewCustomShader);
+  document.getElementById("new-shader-side-btn").addEventListener("click", () => {
+    setMobileSidebar(false);
+    openNewCustomShader();
+  });
+
+  async function triggerGpuRender() {
+    if (!state.active) return;
+    const seq = ++state.renderSeq;
+    const aspect = ASPECT_DIMS[els.ctrlAspect.value] || ASPECT_DIMS["4:3"];
+    const tSec = parseFloat(els.ctrlTime.value) || 0;
+    const look = els.ctrlLook.value || "none";
+
+    els.renderGpuBtn.disabled = true;
+    els.renderGpuBtn.textContent = "Rendering...";
+    setPreviewState("busy", `Compiling & rendering ${aspect.w}×${aspect.h} on RTX 3090...`, null);
+
+    try {
+      const res = await fetch("/api/shaders/render-frame", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: state.active.id,
+          source: els.codeEditor.value,
+          time: tSec,
+          width: aspect.w,
+          height: aspect.h,
+          look: look,
+          uniforms: state.uniformValues,
+        }),
+      });
+      const out = await res.json();
+      if (seq !== state.renderSeq) return;
+
+      if (Array.isArray(out.uniforms)) {
+        const curNames = (state.active.uniforms || []).map((u) => `${u.name}:${u.type}`).join(",");
+        const newNames = out.uniforms.map((u) => `${u.name}:${u.type}`).join(",");
+        if (curNames !== newNames) {
+          state.active.uniforms = out.uniforms;
+          renderUniformControls(out.uniforms);
+        }
+      }
+
+      if (out.ok && out.data_uri) {
+        els.pvImg.src = out.data_uri;
+        els.pvImg.style.display = "block";
+        els.pvEmpty.style.display = "none";
+        showErrorBanner("", "", false);
+        const lookTag = look !== "none" ? ` · ${look}` : "";
+        setPreviewState(
+          "ok",
+          `Vulkan RTX 3090 · ${out.width}×${out.height}${lookTag}`,
+          `${out.elapsed_ms != null ? out.elapsed_ms : "—"} ms`
+        );
+      } else if (out.cli_missing) {
+        setPreviewState("warn", "GPU preview CLI pending build", null);
+        showErrorBanner("GPU Preview CLI Status", out.error || "video-cortex shader preview CLI not built yet.", true);
+        if (state.active.preview_url) {
+          els.pvImg.src = state.active.preview_url;
+          els.pvImg.style.display = "block";
+          els.pvEmpty.style.display = "none";
+        } else {
+          els.pvEmpty.style.display = "block";
+          els.pvEmpty.textContent = "Reference preview unavailable until `video-cortex shader preview` is compiled.";
+        }
+      } else {
+        setPreviewState(
+          "err",
+          "Shader compile / render error",
+          out.elapsed_ms != null ? `${out.elapsed_ms} ms` : null
+        );
+        showErrorBanner("Naga GLSL / Vulkan Error", out.error || "Unknown shader error", false);
+      }
+    } catch (err) {
+      if (seq !== state.renderSeq) return;
+      setPreviewState("err", "Preview request failed", null);
+      showErrorBanner("Studio Server Error", err.message, false);
+    } finally {
+      if (seq === state.renderSeq) {
+        els.renderGpuBtn.disabled = false;
+        els.renderGpuBtn.textContent = "Render on GPU";
+      }
+    }
+  }
+
+  els.renderGpuBtn.addEventListener("click", triggerGpuRender);
+  els.ctrlTime.addEventListener("input", () => {
+    els.ctrlTimeVal.textContent = `${parseFloat(els.ctrlTime.value).toFixed(2)} s`;
+  });
+  els.ctrlTime.addEventListener("change", triggerGpuRender);
+  els.ctrlLook.addEventListener("change", triggerGpuRender);
+  els.ctrlAspect.addEventListener("change", triggerGpuRender);
+
+  /* Code editor Tab indentation + Ctrl+Enter render */
+  els.codeEditor.addEventListener("input", updateWorkbenchModeUI);
+  els.codeEditor.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      triggerGpuRender();
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const ta = els.codeEditor;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const val = ta.value;
+      if (e.shiftKey) {
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        if (val.slice(lineStart, lineStart + 2) === "  ") {
+          ta.value = val.slice(0, lineStart) + val.slice(lineStart + 2);
+          ta.selectionStart = Math.max(lineStart, start - 2);
+          ta.selectionEnd = Math.max(lineStart, end - 2);
+        }
+      } else {
+        ta.value = val.slice(0, start) + "  " + val.slice(end);
+        ta.selectionStart = ta.selectionEnd = start + 2;
+      }
+      updateWorkbenchModeUI();
+    }
+  });
+
+  document.getElementById("reset-code-btn").addEventListener("click", () => {
+    els.codeEditor.value = state.originalSource;
+    els.applyInlineChk.checked = false;
+    updateWorkbenchModeUI();
+    toast("Source restored");
+  });
+
+  /* Copy FilmIr Snippet */
+  function buildShaderLayerSnippet() {
+    const act = state.active;
+    if (!act) return {};
+    const cfg = {
+      src: act.src_uri || `shader://${act.id}`,
+      y_flip: true,
+    };
+    const uEntries = Object.entries(state.uniformValues).filter(([, v]) => v !== null && v !== undefined);
+    if (uEntries.length) {
+      cfg.uniforms = {};
+      for (const [k, v] of uEntries) cfg.uniforms[k] = Number(v);
+    }
+    if (els.applyInlineChk.checked && els.codeEditor.value.trim()) {
+      cfg.inline = els.codeEditor.value;
+    }
+    return { shader: cfg };
+  }
+
+  document.getElementById("copy-ir-btn").addEventListener("click", async () => {
+    const text = JSON.stringify(buildShaderLayerSnippet(), null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Copied FilmIr shader snippet");
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast("Copied FilmIr shader snippet");
+    }
+  });
+
+  /* Fork & Remix / Save Custom Fork */
+  els.saveForkBtn.addEventListener("click", async () => {
+    if (!state.active) return;
+    const slug = els.forkSlug.value.trim();
+    if (!slug) {
+      toast("Enter a slug name for your custom shader");
+      els.forkSlug.focus();
+      return;
+    }
+    els.saveForkBtn.disabled = true;
+    try {
+      const res = await fetch("/api/shaders/save-custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slug: slug,
+          title: state.active.title,
+          source: els.codeEditor.value,
+        }),
+      });
+      const out = await res.json();
+      if (!res.ok || !out.ok) {
+        toast("Save failed: " + (out.error || res.statusText));
+        return;
+      }
+      state.active = {
+        id: out.id,
+        title: out.title,
+        collection: "custom",
+        dialect: "custom",
+        is_custom: true,
+        src_uri: out.src_uri,
+        preview_url: "",
+        uniforms: out.uniforms || state.active.uniforms || [],
+      };
+      state.originalSource = els.codeEditor.value;
+      els.forkSlug.value = out.slug;
+      els.applyInlineChk.checked = false;
+      renderUniformControls(state.active.uniforms);
+      updateWorkbenchModeUI();
+      toast(`Saved custom fork → ${out.path}`);
+      fetchCatalog(false);
+    } catch (err) {
+      toast("Save error: " + err.message);
+    } finally {
+      els.saveForkBtn.disabled = false;
+    }
+  });
+
+  /* Apply to Active FilmIr Scene */
+  els.applySceneBtn.addEventListener("click", async () => {
+    if (!state.active) return;
+    const sceneId = els.sceneSelect.value;
+    if (!sceneId) {
+      toast("No target scene available in project FilmIr");
+      return;
+    }
+    els.applySceneBtn.disabled = true;
+    const prevLabel = els.applySceneBtn.textContent;
+    els.applySceneBtn.textContent = "Applying...";
+    try {
+      const body = {
+        scene_id: sceneId,
+        src: state.active.src_uri || `shader://${state.active.id}`,
+        uniforms: state.uniformValues,
+        y_flip: true,
+        look: els.ctrlLook.value || "none",
+        refresh_storyboard: els.applyRefreshChk.checked,
+      };
+      if (els.applyInlineChk.checked) {
+        body.inline = els.codeEditor.value;
+      }
+      const res = await fetch("/api/shaders/apply-to-scene", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const out = await res.json();
+      if (!res.ok || !out.ok) {
+        toast("Apply failed: " + (out.error || res.statusText));
+        return;
+      }
+      let msg = `Wired shader into scene ${sceneId}`;
+      if (out.storyboard_refreshed) msg += " · storyboard refreshed";
+      else if (out.refresh_warning) msg += " (JSON saved; storyboard refresh skipped)";
+      toast(msg);
+      loadProjectMeta();
+
+      const syncPayload = { scene_id: sceneId, src: body.src };
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "vc:shader_applied", payload: syncPayload }, "*");
+        }
+        if (typeof BroadcastChannel !== "undefined") {
+          new BroadcastChannel("video_cortex_sync").postMessage({ type: "vc:shader_applied", payload: syncPayload });
+        }
+      } catch (_) {}
+    } catch (err) {
+      toast("Apply error: " + err.message);
+    } finally {
+      els.applySceneBtn.disabled = false;
+      els.applySceneBtn.textContent = prevLabel;
+    }
+  });
+
+  /* Boot */
+  loadProjectMeta();
+  fetchCatalog(false);
+})();
+</script>
+</body>
+</html>

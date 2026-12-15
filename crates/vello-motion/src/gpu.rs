@@ -3,6 +3,7 @@ use crate::cinema_gpu::{CinemaGpuPipeline, CinemaRenderTarget};
 use crate::cinema3d::{CinemaConfig, PostFxConfig};
 use crate::grade::CinemaGradeConfig;
 use crate::ir::AnimValue;
+use crate::shader_fx::ShaderLayerConfig;
 use crate::timeline::TransitionKind;
 use anyhow::{Context, Result, anyhow};
 use std::num::NonZeroUsize;
@@ -35,11 +36,12 @@ pub struct HeadlessGpu {
     cinema: Option<CinemaGpuPipeline>,
 }
 
-/// One rendered scene slice ready to composite through the Cinema 3D PBR + Vizvim Film/Grade pipeline.
+/// One rendered scene slice ready to composite through the Cinema 3D PBR + Procedural Shader + Vizvim Film/Grade pipeline.
 pub struct CinemaSliceSubmission<'a> {
     pub vello_scene: &'a Scene,
     pub base_color: Color,
     pub cinema: Option<&'a CinemaConfig>,
+    pub shader: Option<&'a ShaderLayerConfig>,
     pub grade: Option<&'a CinemaGradeConfig>,
     pub local_frame: u32,
     pub fps: f64,
@@ -287,7 +289,8 @@ impl HeadlessGpu {
             // then run the unified 20-mode `transition.wgsl` shader into `self.views[slot]`!
             for (idx, s) in visible.iter().enumerate() {
                 let has_3d = s.cinema.is_some();
-                let vello_clear = if has_3d {
+                let has_shader = s.shader.is_some();
+                let vello_clear = if has_3d || has_shader {
                     Color::TRANSPARENT
                 } else {
                     s.base_color
@@ -319,16 +322,18 @@ impl HeadlessGpu {
                 } else {
                     CinemaRenderTarget::TransitionB
                 };
-                cinema_pipe.render_cinema_pass(
+                cinema_pipe.render_cinema_pass_with_shader(
                     &self.device,
                     &self.queue,
                     &mut encoder,
                     active_cfg,
                     has_3d,
+                    s.shader,
                     s.grade,
                     assets,
                     s.local_frame,
                     s.fps,
+                    None,
                     s.base_color,
                     target,
                     true,
@@ -379,7 +384,8 @@ impl HeadlessGpu {
         } else {
             for (idx, s) in visible.iter().enumerate() {
                 let has_3d = s.cinema.is_some();
-                let vello_clear = if has_3d {
+                let has_shader = s.shader.is_some();
+                let vello_clear = if has_3d || has_shader {
                     Color::TRANSPARENT
                 } else {
                     s.base_color
@@ -417,16 +423,18 @@ impl HeadlessGpu {
                 };
 
                 let active_cfg = s.cinema.unwrap_or(&neutral_2d_cinema);
-                cinema_pipe.render_cinema_pass(
+                cinema_pipe.render_cinema_pass_with_shader(
                     &self.device,
                     &self.queue,
                     &mut encoder,
                     active_cfg,
                     has_3d,
+                    s.shader,
                     s.grade,
                     assets,
                     s.local_frame,
                     s.fps,
+                    None,
                     s.base_color,
                     CinemaRenderTarget::External(&self.views[slot]),
                     idx == 0,

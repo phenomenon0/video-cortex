@@ -272,4 +272,44 @@ fn upgraded_pbr_procedural_maps_geometry_and_trust_gate_hold() {
         &empty_assets,
         vello_motion::cowrie_bundle::BundleTrust::untrusted(),
     ).is_err());
+
+    // Untrusted Cowrie trust gate: allow curated shader://<collection>/<slug> & inline GLSL,
+    // block host shader paths, traversal URIs, and external shader channel textures.
+    let safe_shader = serde_json::json!({
+        "shader": {
+            "src": "shader://mechanical/02_involute_gear_pair",
+            "channels": ["procedural://brushed_metal", null, null, null]
+        }
+    });
+    vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+        &safe_shader,
+        &empty_assets,
+        vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+    ).expect("curated shader:// URI must pass untrusted gate");
+
+    let safe_inline_shader = serde_json::json!({
+        "shader": {
+            "inline": "#version 300 es\n// https://example.com\nprecision highp float; out vec4 fragColor; void main(){ fragColor = vec4(1.0); }"
+        }
+    });
+    vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+        &safe_inline_shader,
+        &empty_assets,
+        vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+    ).expect("inline GLSL shader must pass untrusted gate");
+
+    for hostile_shader in [
+        serde_json::json!({ "shader": { "src": "/etc/passwd.glsl" } }),
+        serde_json::json!({ "shader": { "src": "shader://../../etc/passwd" } }),
+        serde_json::json!({ "shader": { "src": "shader://mechanical/02_involute_gear_pair", "channels": ["/etc/shadow.png", null, null, null] } }),
+    ] {
+        assert!(
+            vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+                &hostile_shader,
+                &empty_assets,
+                vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+            ).is_err(),
+            "expected hostile shader config to be blocked: {hostile_shader}"
+        );
+    }
 }

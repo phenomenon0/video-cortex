@@ -934,6 +934,7 @@ fn is_path_bearing_key(lower: &str) -> bool {
             | "vq_file"
             | "codes_path"
             | "shader_path"
+            | "channels"
             | "output_path"
             | "out_path"
             | "asset"
@@ -973,6 +974,7 @@ fn is_display_text_key(lower: &str) -> bool {
             | "director_notes"
             | "beat"
             | "speaker"
+            | "inline"
     )
 }
 
@@ -988,6 +990,23 @@ fn validate_embedded_asset_uri(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
+            return Ok(());
+        }
+    }
+    // Curated gallery `shader://<collection>/<slug>` URIs (strictly safe relative segments, zero traversal).
+    if let Some(shader_rel) = raw.strip_prefix("shader://") {
+        let valid_segments = !shader_rel.is_empty()
+            && !shader_rel.starts_with('/')
+            && !shader_rel.ends_with('/')
+            && shader_rel.split('/').all(|seg| {
+                !seg.is_empty()
+                    && seg != "."
+                    && seg != ".."
+                    && seg
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            });
+        if valid_segments {
             return Ok(());
         }
     }

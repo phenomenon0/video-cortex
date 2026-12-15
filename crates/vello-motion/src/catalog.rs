@@ -916,6 +916,7 @@ pub fn render_look_specimen_sheet(
             vello_scene: &vello_scene,
             base_color,
             cinema: scene.cinema.as_ref(),
+            shader: scene.shader.as_ref(),
             grade: grade_cfg.as_ref(),
             local_frame: clamped_f,
             fps,
@@ -1027,6 +1028,7 @@ pub fn render_look_specimen_from_image(
         fonts: HashMap::new(),
         meta: None,
         cinema: None,
+        shader: None,
         grade: None,
         backdrops: Vec::new(),
         nodes: vec![Node {

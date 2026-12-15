@@ -13,7 +13,14 @@ Serves a complete Video Cortex project workspace (`--project-dir`) with:
       POST /api/apply-direction           — cumulative direction.json merge + GPU storyboard refresh
       POST /api/storyboard/retake-voice   — single-scene Fish S2 Pro / placeholder voice re-take
       POST /api/storyboard/generate-captions — burn word-synced captions from voice/timeline.json into directed IR
-  - Stage 3 Headless Vulkan NVENC Render + Broadcast QA APIs:
+  - Stage 3 Procedural Shader Lab live APIs:
+      GET  /shader-lab                    — Notion-calm 1,000-Shader Gallery & Live Editor UI
+      GET  /api/shaders/catalog           — filterable 1,000-shader gallery + project custom forks
+      GET  /api/shaders/source            — safe path-checked GLSL/WGSL source & reflected uniforms
+      POST /api/shaders/render-frame      — live headless Vulkan frame preview via `video-cortex shader preview`
+      POST /api/shaders/save-custom       — save custom forked GLSL into `<project_dir>/shaders/<slug>.glsl`
+      POST /api/shaders/apply-to-scene    — wire `scene.shader` into `storyboard/directed_film.json`
+  - Stage 4 Headless Vulkan NVENC Render + Broadcast QA APIs:
       POST /api/render                    — async GPU render + QA verification
       GET  /api/render/status             — poll live render state, fps & QA telemetry
       GET  /api/project                   — live JSON project snapshot
@@ -38,8 +45,150 @@ import urllib.parse
 from typing import Any
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent.parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
+
+SHADER_BUILTIN_UNIFORMS = {
+    "uResolution",
+    "uTime",
+    "iResolution",
+    "iTime",
+    "iTimeDelta",
+    "iFrameRate",
+    "iFrame",
+    "iMouse",
+    "iDate",
+    "iChannelTime",
+    "iChannelResolution",
+    "iChannel0",
+    "iChannel1",
+    "iChannel2",
+    "iChannel3",
+}
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def find_shaders_gallery_dir() -> pathlib.Path:
+    env_dir = os.environ.get("VIDEO_CORTEX_SHADERS_DIR")
+    for cand in [
+        pathlib.Path(env_dir) if env_dir else None,
+        REPO_ROOT / "shaders" / "gallery",
+        pathlib.Path("/home/omen/video-cortex/shaders/gallery"),
+    ]:
+        if cand and cand.is_dir():
+            return cand.resolve()
+    return (REPO_ROOT / "shaders" / "gallery").resolve()
+
+
+def reflect_glsl_uniforms(code: str) -> tuple[list[dict[str, str]], bool, str]:
+    """Extract custom GLSL uniforms, channel usage, and shader dialect."""
+    no_block = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
+    stripped = re.sub(r"//[^\n]*", "", no_block)
+
+    if "@fragment" in stripped:
+        dialect = "wgsl"
+    elif re.search(r"\bvoid\s+mainImage\s*\(|\biResolution\b", stripped):
+        dialect = "shadertoy"
+    else:
+        dialect = "glsl_study"
+
+    uses_channels = bool(
+        re.search(r"\biChannel[0-3]\b", stripped)
+        or re.search(r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?sampler(?:2D|3D|Cube)\b", stripped)
+    )
+
+    uniforms: list[dict[str, str]] = []
+    seen: set[str] = set()
+    uni_re = re.compile(
+        r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?"
+        r"(float|int|uint|bool|vec2|vec3|vec4|ivec2|ivec3|ivec4|uvec2|uvec3|uvec4)\s+([^;]+);"
+    )
+    for m in uni_re.finditer(stripped):
+        utype = m.group(1)
+        decl_list = m.group(2)
+        for part in decl_list.split(","):
+            name = part.split("=", 1)[0].strip()
+            name = re.sub(r"\[[^\]]*\]", "", name).strip()
+            if not name or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                continue
+            if name in SHADER_BUILTIN_UNIFORMS or name in seen:
+                continue
+            seen.add(name)
+            uniforms.append({"name": name, "type": utype})
+    return uniforms, uses_channels, dialect
+
+
+def extract_shader_title(code: str, fallback_stem: str) -> str:
+    skip_prefixes = (
+        "hash adapted",
+        "filmic curve",
+        "credits:",
+        "webgl2:",
+        "mit ",
+        "copyright",
+        "spdx-",
+        "license",
+        "see third_party",
+        "uniform",
+    )
+    for raw_line in code.splitlines()[:16]:
+        line = raw_line.strip()
+        if not line.startswith("//"):
+            continue
+        text = line.lstrip("/").strip()
+        if not text or len(text) < 3:
+            continue
+        low = text.lower()
+        if any(low.startswith(p) for p in skip_prefixes):
+            continue
+        if "|" in text:
+            text = text.split("|", 1)[0].strip()
+        if text:
+            return text[:90]
+    cleaned = re.sub(r"^\d+[_-]+", "", fallback_stem)
+    cleaned = re.sub(r"[_-]+", " ", cleaned).strip()
+    return cleaned.title() if cleaned else fallback_stem
+
+
+def sanitize_shader_slug(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "_", str(raw or "").strip().lower())
+    slug = re.sub(r"_+", "_", slug).strip("_.-")
+    return slug[:80]
+
+
+def normalize_uniform_list(raw: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return out
+    for u in raw:
+        if isinstance(u, dict) and u.get("name"):
+            out.append({"name": str(u["name"]), "type": str(u.get("type") or "float")})
+        elif isinstance(u, str) and u.strip():
+            out.append({"name": u.strip(), "type": "float"})
+    return out
+
+
+def coerce_uniform_number(val: Any) -> float | int | None:
+    if isinstance(val, bool):
+        return 1 if val else 0
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return round(val, 6)
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "yes", "on"):
+            return 1
+        if s in ("false", "no", "off"):
+            return 0
+        try:
+            f = float(s)
+            return int(f) if f.is_integer() and "." not in s else round(f, 6)
+        except ValueError:
+            return None
+    return None
 
 
 def find_vc_bin(explicit: str) -> str:
@@ -166,6 +315,10 @@ class StudioState:
         self.vc_bin = vc_bin
         self.explicit_title = title
         self.preview_width = preview_width
+        self.gallery_dir = find_shaders_gallery_dir()
+        self._catalog_cache_key: tuple[str, int] | None = None
+        self._catalog_cache_items: list[dict[str, Any]] = []
+        self._catalog_by_id: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.render_lock = threading.Lock()
         self.render_state: dict[str, Any] = {
@@ -245,6 +398,9 @@ class StudioState:
         hero_looks = "/moodboard/look_specimens.png" if (mb_dir / "look_specimens.png").is_file() else None
         looks_sheet = "/looks_sheet.png" if (self.project_dir / "looks_sheet.png").is_file() else None
         qa_sheet = "/qa_sheet.png" if (self.project_dir / "qa_sheet.png").is_file() else None
+        scenes_list = self.list_project_scenes()
+        gallery_items = self._load_gallery_items()
+        custom_items = self._scan_custom_shaders()
 
         return {
             "title": title,
@@ -261,8 +417,13 @@ class StudioState:
             "palette": mb_json.get("palette") or [],
             "moodboard_count": kept_mb,
             "moodboard_url": "/moodboard/index.html" if (mb_dir / "index.html").is_file() else None,
-            "storyboard_scenes": len(sb_json.get("scenes") or []),
+            "storyboard_scenes": len(sb_json.get("scenes") or []) or len(scenes_list),
             "storyboard_url": "/storyboard/index.html" if (sb_dir / "index.html").is_file() else None,
+            "shader_lab_url": "/shader-lab",
+            "shader_count": len(gallery_items) + len(custom_items),
+            "gallery_shader_count": len(gallery_items),
+            "custom_shader_count": len(custom_items),
+            "scenes": scenes_list,
             "video_url": f"/{mp4.name}" if mp4 else None,
             "video_bust": int(mp4.stat().st_mtime) if mp4 else 0,
             "video_label": mp4.name if mp4 else "No render yet",
@@ -275,6 +436,315 @@ class StudioState:
             "qa": qa_json,
             "transitions": transitions,
         }
+
+    def list_project_scenes(self) -> list[dict[str, Any]]:
+        ir_path = self.active_ir_for_render() or self.base_ir_for_direction()
+        sb_json = read_json_safe(self.project_dir / "storyboard" / "storyboard.json") or {}
+        sb_titles: dict[str, str] = {}
+        for sc in sb_json.get("scenes") or []:
+            if isinstance(sc, dict) and sc.get("id"):
+                sb_titles[str(sc["id"])] = str(sc.get("title") or sc.get("name") or sc["id"])
+
+        scenes: list[dict[str, Any]] = []
+        if ir_path and ir_path.suffix == ".json":
+            ir_data = read_json_safe(ir_path) or {}
+            raw_scenes = ir_data.get("scenes")
+            if isinstance(raw_scenes, list):
+                for idx, entry in enumerate(raw_scenes, 1):
+                    if not isinstance(entry, dict):
+                        continue
+                    sid = str(entry.get("id") or f"scene_{idx:02d}")
+                    inner = entry.get("scene") if isinstance(entry.get("scene"), dict) else entry
+                    meta = inner.get("meta") if isinstance(inner.get("meta"), dict) else {}
+                    title = (
+                        str(meta.get("title") or "").strip()
+                        or sb_titles.get(sid)
+                        or sid.replace("_", " ").title()
+                    )
+                    shader_cfg = inner.get("shader") if isinstance(inner.get("shader"), dict) else None
+                    scenes.append(
+                        {
+                            "id": sid,
+                            "index": idx,
+                            "title": title,
+                            "has_shader": bool(shader_cfg),
+                            "shader_src": str(shader_cfg.get("src") or "") if shader_cfg else None,
+                        }
+                    )
+        if not scenes and sb_titles:
+            for idx, (sid, title) in enumerate(sb_titles.items(), 1):
+                scenes.append(
+                    {"id": sid, "index": idx, "title": title, "has_shader": False, "shader_src": None}
+                )
+        return scenes
+
+    def _load_gallery_items(self) -> list[dict[str, Any]]:
+        self.gallery_dir = find_shaders_gallery_dir()
+        cat_path = self.gallery_dir / "catalog.json"
+        if not cat_path.is_file():
+            self._catalog_cache_key = None
+            self._catalog_cache_items = []
+            self._catalog_by_id = {}
+            return []
+        try:
+            st = cat_path.stat()
+            cache_key = (str(cat_path), st.st_mtime_ns)
+            if self._catalog_cache_key == cache_key:
+                return self._catalog_cache_items
+            raw = json.loads(cat_path.read_text(encoding="utf-8"))
+        except Exception:
+            return self._catalog_cache_items
+
+        if isinstance(raw, list):
+            raw_items = raw
+        elif isinstance(raw, dict):
+            raw_items = raw.get("shaders") or raw.get("items") or []
+        else:
+            raw_items = []
+
+        normalized: list[dict[str, Any]] = []
+        by_id: dict[str, dict[str, Any]] = {}
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            sid = str(it.get("id") or "").strip()
+            rel_path = str(it.get("path") or "").strip()
+            if not sid or not rel_path:
+                continue
+            collection = str(it.get("collection") or sid.split("/", 1)[0] or "general").strip()
+            raw_dialect = str(it.get("dialect") or "glsl_study").strip().lower()
+            if raw_dialect in ("shadertoy", "shadertoy_showcase", "st"):
+                dialect = "shadertoy"
+            elif raw_dialect == "wgsl":
+                dialect = "wgsl"
+            else:
+                dialect = "glsl_study"
+            tags_raw = it.get("tags")
+            tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
+            item = {
+                "id": sid,
+                "title": str(it.get("title") or sid.split("/")[-1]).strip(),
+                "collection": collection,
+                "path": rel_path,
+                "dialect": dialect,
+                "is_custom": False,
+                "src_uri": f"shader://{sid}",
+                "uniforms": normalize_uniform_list(it.get("uniforms")),
+                "uses_channels": bool(it.get("uses_channels", False)),
+                "preview_url": str(it.get("preview_url") or "").strip(),
+                "tags": tags,
+                "lines": int(it.get("lines") or 0),
+                "subcollection": str(it.get("subcollection") or "").strip(),
+            }
+            normalized.append(item)
+            by_id[sid] = item
+
+        self._catalog_cache_key = cache_key
+        self._catalog_cache_items = normalized
+        self._catalog_by_id = by_id
+        return normalized
+
+    def _scan_custom_shaders(self) -> list[dict[str, Any]]:
+        custom_dir = self.project_dir / "shaders"
+        if not custom_dir.is_dir():
+            return []
+        custom_root = custom_dir.resolve()
+        items: list[dict[str, Any]] = []
+        for p in sorted(custom_dir.iterdir(), key=lambda x: x.stat().st_mtime if x.is_file() else 0, reverse=True):
+            if not p.is_file() or p.suffix.lower() not in (".glsl", ".frag", ".wgsl"):
+                continue
+            try:
+                rp = p.resolve()
+                rp.relative_to(custom_root)
+                code = rp.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            uniforms, uses_channels, src_dialect = reflect_glsl_uniforms(code)
+            stem = p.stem
+            title = extract_shader_title(code, stem)
+            items.append(
+                {
+                    "id": f"custom/{stem}",
+                    "title": title,
+                    "collection": "custom",
+                    "path": f"shaders/{p.name}",
+                    "dialect": "custom",
+                    "source_dialect": src_dialect,
+                    "is_custom": True,
+                    "src_uri": f"shaders/{p.name}",
+                    "uniforms": uniforms,
+                    "uses_channels": uses_channels,
+                    "preview_url": "",
+                    "tags": ["custom", "fork", stem, src_dialect],
+                    "lines": len(code.splitlines()),
+                }
+            )
+        return items
+
+    def query_shader_catalog(
+        self,
+        q: str = "",
+        collection: str = "",
+        dialect: str = "",
+        offset: int = 0,
+        limit: int = 48,
+    ) -> dict[str, Any]:
+        gallery_items = self._load_gallery_items()
+        custom_items = self._scan_custom_shaders()
+        all_items = custom_items + gallery_items
+
+        dialect_counts = {
+            "all": len(all_items),
+            "glsl_study": sum(1 for it in all_items if it["dialect"] == "glsl_study"),
+            "shadertoy": sum(1 for it in all_items if it["dialect"] == "shadertoy"),
+            "custom": len(custom_items),
+        }
+
+        d_filter = dialect.strip().lower()
+        if d_filter in ("", "all"):
+            dialect_pool = all_items
+        elif d_filter == "custom":
+            dialect_pool = [it for it in all_items if it["is_custom"]]
+        elif d_filter in ("glsl_study", "glsl_studies"):
+            dialect_pool = [it for it in all_items if it["dialect"] == "glsl_study"]
+        elif d_filter in ("shadertoy", "shadertoy_showcases"):
+            dialect_pool = [it for it in all_items if it["dialect"] == "shadertoy"]
+        else:
+            dialect_pool = [it for it in all_items if it["dialect"] == d_filter]
+
+        coll_counts: dict[str, int] = {}
+        for it in dialect_pool:
+            c = it["collection"]
+            coll_counts[c] = coll_counts.get(c, 0) + 1
+
+        collections_out: list[dict[str, Any]] = []
+        if "custom" in coll_counts:
+            collections_out.append({"name": "custom", "count": coll_counts["custom"]})
+        for cname in sorted(k for k in coll_counts.keys() if k != "custom"):
+            collections_out.append({"name": cname, "count": coll_counts[cname]})
+
+        c_filter = collection.strip()
+        if c_filter and c_filter.lower() != "all":
+            filtered = [it for it in dialect_pool if it["collection"] == c_filter]
+        else:
+            filtered = dialect_pool
+
+        tokens = [t.lower() for t in re.split(r"\s+", q.strip()) if t]
+        if tokens:
+            matched: list[dict[str, Any]] = []
+            for it in filtered:
+                hay = " ".join(
+                    [
+                        it["id"],
+                        it["title"],
+                        it["collection"],
+                        it.get("subcollection") or "",
+                        it["dialect"],
+                        " ".join(it.get("tags") or []),
+                        " ".join(u["name"] for u in (it.get("uniforms") or [])),
+                    ]
+                ).lower()
+                if all(tok in hay for tok in tokens):
+                    matched.append(it)
+            filtered = matched
+
+        safe_offset = max(0, int(offset))
+        safe_limit = max(1, min(200, int(limit)))
+        page = filtered[safe_offset : safe_offset + safe_limit]
+
+        return {
+            "ok": True,
+            "gallery_ready": (self.gallery_dir / "catalog.json").is_file(),
+            "total": len(all_items),
+            "filtered": len(filtered),
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "has_more": (safe_offset + len(page)) < len(filtered),
+            "collections": collections_out,
+            "dialect_counts": dialect_counts,
+            "items": page,
+        }
+
+    def resolve_shader_source(self, shader_id: str) -> tuple[dict[str, Any] | None, str | None]:
+        sid = str(shader_id or "").strip()
+        if not sid or "\x00" in sid or "\\" in sid or sid.startswith("/") or ".." in sid.split("/"):
+            return None, "Invalid shader id"
+        if "://" in sid:
+            return None, "Invalid shader id"
+
+        if sid.startswith("custom/"):
+            slug = sid[len("custom/") :]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", slug):
+                return None, "Invalid custom shader slug"
+            custom_root = (self.project_dir / "shaders").resolve()
+            if not custom_root.is_dir():
+                return None, f"Custom shader not found: {sid}"
+            candidates = [custom_root / slug]
+            if not slug.lower().endswith((".glsl", ".frag", ".wgsl")):
+                candidates.extend(
+                    [custom_root / f"{slug}.glsl", custom_root / f"{slug}.frag", custom_root / f"{slug}.wgsl"]
+                )
+            target: pathlib.Path | None = None
+            for cand in candidates:
+                try:
+                    rc = cand.resolve()
+                    rc.relative_to(custom_root)
+                    if rc.is_file():
+                        target = rc
+                        break
+                except ValueError:
+                    continue
+            if target is None:
+                return None, f"Custom shader not found: {sid}"
+            code = target.read_text(encoding="utf-8", errors="replace")
+            uniforms, uses_channels, src_dialect = reflect_glsl_uniforms(code)
+            return (
+                {
+                    "ok": True,
+                    "id": f"custom/{target.stem}",
+                    "title": extract_shader_title(code, target.stem),
+                    "collection": "custom",
+                    "path": f"shaders/{target.name}",
+                    "dialect": "custom",
+                    "source_dialect": src_dialect,
+                    "is_custom": True,
+                    "src_uri": f"shaders/{target.name}",
+                    "preview_url": "",
+                    "uniforms": uniforms,
+                    "uses_channels": uses_channels,
+                    "tags": ["custom", "fork", target.stem, src_dialect],
+                    "lines": len(code.splitlines()),
+                    "source": code,
+                },
+                None,
+            )
+
+        self._load_gallery_items()
+        entry = self._catalog_by_id.get(sid)
+        if entry is None:
+            return None, f"Shader not found in catalog: {sid}"
+        rel_path = str(entry.get("path") or "")
+        if not rel_path or rel_path.startswith("/") or "\\" in rel_path or ".." in pathlib.PurePosixPath(rel_path).parts:
+            return None, "Invalid catalog shader path"
+        gallery_root = self.gallery_dir.resolve()
+        try:
+            target = (gallery_root / rel_path).resolve()
+            target.relative_to(gallery_root)
+        except ValueError:
+            return None, "Forbidden shader path outside gallery"
+        if not target.is_file():
+            return None, f"Shader source file missing on disk: {rel_path}"
+
+        code = target.read_text(encoding="utf-8", errors="replace")
+        reflected, uses_ch, _ = reflect_glsl_uniforms(code)
+        result = dict(entry)
+        result["ok"] = True
+        result["source"] = code
+        result["lines"] = len(code.splitlines())
+        if not result.get("uniforms") and reflected:
+            result["uniforms"] = reflected
+        result["uses_channels"] = bool(result.get("uses_channels") or uses_ch)
+        return result, None
 
     def start_render_async(self) -> tuple[bool, str]:
         with self.render_lock:
@@ -374,6 +844,7 @@ class StudioState:
 
 def make_handler(state: StudioState):
     hub_template_path = TOOLS_DIR / "studio_hub.html"
+    shader_lab_path = TOOLS_DIR / "shader_lab.html"
 
     class StudioHandler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -432,6 +903,20 @@ def make_handler(state: StudioState):
                     "__STUDIO_PROJECT_JSON__", payload
                 )
                 body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self._range_remaining = None
+                import io
+                return io.BytesIO(body)
+
+            if clean_path in ("/shader-lab", "/shader-lab/"):
+                if not shader_lab_path.is_file():
+                    self.send_error(404, "shader_lab.html not found")
+                    return None
+                body = shader_lab_path.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -504,7 +989,9 @@ def make_handler(state: StudioState):
                 remaining -= len(chunk)
 
         def do_GET(self):
-            clean = urllib.parse.urlparse(self.path).path
+            parsed = urllib.parse.urlparse(self.path)
+            clean = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
             if clean == "/api/health":
                 self._send_json(
                     200,
@@ -522,6 +1009,7 @@ def make_handler(state: StudioState):
                             "apply_direction",
                             "storyboard_retake_voice",
                             "storyboard_generate_captions",
+                            "shader_lab",
                             "gpu_render",
                         ],
                     },
@@ -532,6 +1020,34 @@ def make_handler(state: StudioState):
                 return
             if clean == "/api/render/status":
                 self._send_json(200, state.get_render_status())
+                return
+            if clean == "/api/shaders/catalog":
+                q = (qs.get("q") or [""])[0]
+                collection = (qs.get("collection") or [""])[0]
+                dialect = (qs.get("dialect") or [""])[0]
+                try:
+                    offset = int((qs.get("offset") or ["0"])[0])
+                except ValueError:
+                    offset = 0
+                try:
+                    limit = int((qs.get("limit") or ["48"])[0])
+                except ValueError:
+                    limit = 48
+                self._send_json(
+                    200,
+                    state.query_shader_catalog(
+                        q=q, collection=collection, dialect=dialect, offset=offset, limit=limit
+                    ),
+                )
+                return
+            if clean == "/api/shaders/source":
+                sid = (qs.get("id") or [""])[0]
+                data, err = state.resolve_shader_source(sid)
+                if err or data is None:
+                    code = 403 if err and "Forbidden" in err else (400 if err and "Invalid" in err else 404)
+                    self._send_json(code, {"ok": False, "error": err or "Shader not found"})
+                    return
+                self._send_json(200, data)
                 return
             super().do_GET()
 
@@ -1007,6 +1523,384 @@ def make_handler(state: StudioState):
                             f"Timeline ready ({len(tl_scenes)} scenes, {words_count} timed words). "
                             "`video-cortex captions` CLI subcommand will burn word-synced overlays into directed_film.json once enabled."
                         ),
+                    },
+                )
+                return
+
+            if clean == "/api/shaders/render-frame":
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                source = payload.get("source")
+                shader_id = str(payload.get("id") or "").strip()
+                if (source is None or not str(source).strip()) and shader_id:
+                    resolved, err = state.resolve_shader_source(shader_id)
+                    if err or not resolved:
+                        self._send_json(404, {"ok": False, "error": err or "Shader not found"})
+                        return
+                    source = resolved["source"]
+                if not isinstance(source, str) or not source.strip():
+                    self._send_json(400, {"ok": False, "error": "Shader source cannot be empty"})
+                    return
+                if len(source.encode("utf-8")) > 512 * 1024:
+                    self._send_json(413, {"ok": False, "error": "Shader source exceeds 512 KB limit"})
+                    return
+
+                try:
+                    time_sec = float(payload.get("time", 1.2))
+                except (TypeError, ValueError):
+                    time_sec = 1.2
+                time_sec = max(-1000.0, min(10000.0, time_sec))
+
+                try:
+                    width = int(payload.get("width", 640))
+                except (TypeError, ValueError):
+                    width = 640
+                try:
+                    height = int(payload.get("height", 480))
+                except (TypeError, ValueError):
+                    height = 480
+                width = max(64, min(1920, width))
+                height = max(64, min(1920, height))
+
+                look = str(payload.get("look") or "").strip()
+                if look == "none" or not re.fullmatch(r"[a-z0-9_]{1,64}", look):
+                    look = ""
+
+                uniforms_in = payload.get("uniforms") if isinstance(payload.get("uniforms"), dict) else {}
+                reflected, uses_channels, dialect = reflect_glsl_uniforms(source)
+
+                preview_dir = state.project_dir / "_shader_preview"
+                preview_dir.mkdir(parents=True, exist_ok=True)
+                ext = ".wgsl" if dialect == "wgsl" else ".glsl"
+                in_file = preview_dir / f"preview{ext}"
+                out_png = preview_dir / "preview.png"
+
+                cmd = [
+                    state.vc_bin,
+                    "shader",
+                    "preview",
+                    "--in",
+                    str(in_file),
+                    "--out",
+                    str(out_png),
+                    "--time",
+                    f"{time_sec:.4f}",
+                    "--width",
+                    str(width),
+                    "--height",
+                    str(height),
+                ]
+                if look:
+                    cmd.extend(["--look", look])
+                for k, v in uniforms_in.items():
+                    key = str(k).strip()
+                    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                        continue
+                    num = coerce_uniform_number(v)
+                    if num is not None:
+                        cmd.extend(["--uniform", f"{key}={num}"])
+
+                t0 = time.monotonic()
+                try:
+                    with state.lock:
+                        in_file.write_text(source, encoding="utf-8")
+                        if out_png.exists():
+                            try:
+                                out_png.unlink()
+                            except OSError:
+                                pass
+                        res = subprocess.run(
+                            wrap_gpu_locks(cmd),
+                            capture_output=True,
+                            text=True,
+                            timeout=45,
+                        )
+                        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                        if res.returncode == 0 and out_png.is_file():
+                            b64 = base64.b64encode(out_png.read_bytes()).decode("ascii")
+                            self._send_json(
+                                200,
+                                {
+                                    "ok": True,
+                                    "data_uri": f"data:image/png;base64,{b64}",
+                                    "url": "/_shader_preview/preview.png",
+                                    "elapsed_ms": elapsed_ms,
+                                    "width": width,
+                                    "height": height,
+                                    "dialect": dialect,
+                                    "uses_channels": uses_channels,
+                                    "uniforms": reflected,
+                                },
+                            )
+                            return
+                        raw_err = ANSI_ESCAPE_RE.sub("", (res.stderr or res.stdout or "").strip())
+                        low_err = raw_err.lower()
+                        cli_missing = (
+                            "unrecognized subcommand 'shader'" in low_err
+                            or "unknown subcommand" in low_err
+                            or "error: unrecognized subcommand" in low_err
+                            or "no such file or directory" in low_err
+                        )
+                        if cli_missing:
+                            msg = (
+                                "GPU shader preview CLI (`video-cortex shader preview`) is not compiled in the active "
+                                f"binary ({state.vc_bin}) yet. Build with the shader engine enabled for live RTX 3090 frames; "
+                                "browsing, editing, forking, FilmIr snippets, and Apply to Scene work immediately."
+                            )
+                        else:
+                            msg = raw_err[-1600:] if raw_err else f"Shader preview failed (exit {res.returncode})"
+                        self._send_json(
+                            200,
+                            {
+                                "ok": False,
+                                "cli_missing": cli_missing,
+                                "error": msg,
+                                "elapsed_ms": elapsed_ms,
+                                "dialect": dialect,
+                                "uniforms": reflected,
+                            },
+                        )
+                except FileNotFoundError:
+                    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": False,
+                            "cli_missing": True,
+                            "error": (
+                                f"Video Cortex binary not found ({state.vc_bin}). "
+                                "Compile `video-cortex` with `shader preview` support for live RTX 3090 rendering."
+                            ),
+                            "elapsed_ms": elapsed_ms,
+                            "dialect": dialect,
+                            "uniforms": reflected,
+                        },
+                    )
+                except subprocess.TimeoutExpired:
+                    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": False,
+                            "error": "GPU shader render timed out after 45s (check for infinite loops in shader code).",
+                            "elapsed_ms": elapsed_ms,
+                            "dialect": dialect,
+                            "uniforms": reflected,
+                        },
+                    )
+                except Exception as exc:
+                    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                    self._send_json(
+                        500,
+                        {
+                            "ok": False,
+                            "error": str(exc),
+                            "elapsed_ms": elapsed_ms,
+                            "uniforms": reflected,
+                        },
+                    )
+                return
+
+            if clean == "/api/shaders/save-custom":
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                source = payload.get("source")
+                if not isinstance(source, str) or not source.strip():
+                    self._send_json(400, {"ok": False, "error": "Shader source cannot be empty"})
+                    return
+                if len(source.encode("utf-8")) > 512 * 1024:
+                    self._send_json(413, {"ok": False, "error": "Shader source exceeds 512 KB limit"})
+                    return
+                raw_slug = str(payload.get("slug") or payload.get("title") or "").strip()
+                safe_slug = sanitize_shader_slug(raw_slug)
+                if not safe_slug:
+                    self._send_json(400, {"ok": False, "error": "Provide a valid slug or shader name"})
+                    return
+
+                shaders_dir = (state.project_dir / "shaders").resolve()
+                shaders_dir.mkdir(parents=True, exist_ok=True)
+                target = (shaders_dir / f"{safe_slug}.glsl").resolve()
+                try:
+                    target.relative_to(shaders_dir)
+                except ValueError:
+                    self._send_json(403, {"ok": False, "error": "Invalid shader save destination"})
+                    return
+
+                uniforms, uses_channels, src_dialect = reflect_glsl_uniforms(source)
+                tmp_file = shaders_dir / f".{safe_slug}.tmp.glsl"
+                try:
+                    with state.lock:
+                        tmp_file.write_text(source, encoding="utf-8")
+                        tmp_file.replace(target)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"Failed saving custom shader: {exc}"})
+                    return
+
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "id": f"custom/{safe_slug}",
+                        "slug": safe_slug,
+                        "title": extract_shader_title(source, safe_slug),
+                        "path": f"shaders/{safe_slug}.glsl",
+                        "src_uri": f"shaders/{safe_slug}.glsl",
+                        "dialect": "custom",
+                        "source_dialect": src_dialect,
+                        "uses_channels": uses_channels,
+                        "uniforms": uniforms,
+                        "lines": len(source.splitlines()),
+                    },
+                )
+                return
+
+            if clean == "/api/shaders/apply-to-scene":
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                scene_id = str(payload.get("scene_id") or "").strip()
+                src_uri = str(payload.get("src") or "").strip()
+                inline_src = payload.get("inline")
+                if not scene_id:
+                    self._send_json(400, {"ok": False, "error": "Missing scene_id"})
+                    return
+                if not src_uri and not (isinstance(inline_src, str) and inline_src.strip()):
+                    self._send_json(400, {"ok": False, "error": "Provide either shader src URI or inline GLSL"})
+                    return
+
+                sb_dir = state.project_dir / "storyboard"
+                sb_dir.mkdir(parents=True, exist_ok=True)
+                out_ir = sb_dir / "directed_film.json"
+
+                src_ir: pathlib.Path | None = out_ir if out_ir.is_file() else None
+                if src_ir is None:
+                    cand = state.active_ir_for_render()
+                    if cand and cand.suffix == ".json" and cand.is_file():
+                        src_ir = cand
+                if src_ir is None:
+                    cand = state.base_ir_for_direction()
+                    if cand and cand.suffix == ".json" and cand.is_file():
+                        src_ir = cand
+                if src_ir is None:
+                    self._send_json(400, {"ok": False, "error": "No JSON FilmIr found in project directory"})
+                    return
+
+                ir_data = read_json_safe(src_ir)
+                if not isinstance(ir_data, dict):
+                    self._send_json(500, {"ok": False, "error": f"Failed parsing FilmIr JSON: {src_ir.name}"})
+                    return
+
+                uniforms_clean: dict[str, float | int] = {}
+                raw_uniforms = payload.get("uniforms")
+                if isinstance(raw_uniforms, dict):
+                    for k, v in raw_uniforms.items():
+                        key = str(k).strip()
+                        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                            continue
+                        num = coerce_uniform_number(v)
+                        if num is not None:
+                            uniforms_clean[key] = num
+
+                shader_cfg: dict[str, Any] = {
+                    "src": src_uri,
+                    "y_flip": bool(payload.get("y_flip", True)),
+                }
+                if isinstance(inline_src, str) and inline_src.strip():
+                    shader_cfg["inline"] = inline_src
+                try:
+                    t_off = float(payload.get("time_offset", 0.0))
+                    if t_off != 0.0:
+                        shader_cfg["time_offset"] = round(t_off, 4)
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    spd = float(payload.get("speed", 1.0))
+                    if spd != 1.0:
+                        shader_cfg["speed"] = round(spd, 4)
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    op = float(payload.get("opacity", 1.0))
+                    if op != 1.0:
+                        shader_cfg["opacity"] = max(0.0, min(1.0, round(op, 4)))
+                except (TypeError, ValueError):
+                    pass
+                blend = str(payload.get("blend_mode") or "").strip()
+                if blend and blend.lower() != "replace":
+                    shader_cfg["blend_mode"] = blend
+                if uniforms_clean:
+                    shader_cfg["uniforms"] = uniforms_clean
+
+                matched_scene = False
+                scenes_arr = ir_data.get("scenes")
+                if isinstance(scenes_arr, list):
+                    for entry in scenes_arr:
+                        if not isinstance(entry, dict):
+                            continue
+                        if str(entry.get("id") or "") == scene_id:
+                            target_scene = entry.get("scene") if isinstance(entry.get("scene"), dict) else entry
+                            target_scene["shader"] = shader_cfg
+                            look = str(payload.get("look") or "").strip()
+                            if bool(payload.get("apply_look", False)) and look and look != "none":
+                                grade = target_scene.get("grade") if isinstance(target_scene.get("grade"), dict) else {}
+                                grade["look"] = look
+                                target_scene["grade"] = grade
+                            matched_scene = True
+                            break
+
+                if not matched_scene:
+                    self._send_json(404, {"ok": False, "error": f"Scene '{scene_id}' not found in {src_ir.name}"})
+                    return
+
+                refreshed = False
+                refresh_warning: str | None = None
+                tmp_ir = sb_dir / ".directed_film.tmp.json"
+                try:
+                    with state.lock:
+                        tmp_ir.write_text(json.dumps(ir_data, indent=2) + "\n", encoding="utf-8")
+                        tmp_ir.replace(out_ir)
+
+                        if bool(payload.get("refresh_storyboard", False)):
+                            title = state.explicit_title or state.project_dir.name
+                            cmd = wrap_gpu_locks(
+                                [
+                                    state.vc_bin,
+                                    "storyboard",
+                                    "--ir",
+                                    str(out_ir),
+                                    "--out-dir",
+                                    str(sb_dir),
+                                    "--title",
+                                    str(title),
+                                    "--preview-width",
+                                    str(state.preview_width),
+                                ]
+                            )
+                            try:
+                                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                                if r.returncode == 0:
+                                    refreshed = True
+                                else:
+                                    refresh_warning = ANSI_ESCAPE_RE.sub(
+                                        "", (r.stderr or r.stdout or "").strip()
+                                    )[-300:]
+                            except Exception as exc:
+                                refresh_warning = str(exc)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"Failed writing {out_ir.name}: {exc}"})
+                    return
+
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "scene_id": scene_id,
+                        "directed_ir": str(out_ir),
+                        "shader": shader_cfg,
+                        "storyboard_refreshed": refreshed,
+                        "refresh_warning": refresh_warning,
                     },
                 )
                 return

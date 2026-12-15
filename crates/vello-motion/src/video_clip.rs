@@ -981,6 +981,7 @@ mod tests {
             fonts: HashMap::new(),
             meta: None,
             cinema: None,
+            shader: None,
             grade: None,
             backdrops: Vec::new(),
             nodes: vec![node],

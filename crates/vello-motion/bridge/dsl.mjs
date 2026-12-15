@@ -161,6 +161,48 @@ export function captionConfig(spec = {}) {
   };
 }
 
+/** Composite blend mode for procedural GLSL / Shadertoy / WGSL scene shader layers. */
+export const ShaderBlendMode = Object.freeze({
+  replace: "replace",
+  alpha: "alpha",
+  add: "add",
+  screen: "screen",
+  multiply: "multiply",
+});
+
+/**
+ * Build a normalized `ShaderLayerConfig` (`src`, `inline`, `time_offset`, `speed`,
+ * `opacity`, `blend_mode`, `uniforms`, `mouse`, `channels`, `y_flip`).
+ * Accepts either `shaderLayer("shader://mechanical/02_involute_gear_pair", spec)`
+ * or `shaderLayer({ inline: "...", uniforms: { ... } })`.
+ */
+export function shaderLayer(srcOrSpec, spec = {}) {
+  const raw =
+    typeof srcOrSpec === "string"
+      ? { src: srcOrSpec, ...spec }
+      : { ...(srcOrSpec ?? {}) };
+  const { uniforms, channels, children: _children, ...rest } = raw;
+  const out = normalizeObject(rest);
+  if (uniforms !== undefined && uniforms !== null && typeof uniforms === "object") {
+    // Preserve exact GLSL uniform casing (e.g. uOpen, uLightMode, uCamMode)!
+    const preserved = {};
+    for (const [k, v] of Object.entries(uniforms)) {
+      if (v === undefined) continue;
+      preserved[k] = normalizeObject(v);
+    }
+    out.uniforms = preserved;
+  }
+  if (Array.isArray(channels)) {
+    out.channels = [
+      channels[0] ?? null,
+      channels[1] ?? null,
+      channels[2] ?? null,
+      channels[3] ?? null,
+    ];
+  }
+  return out;
+}
+
 /** Build a normalized CinemaGradeConfig object (accepts camelCase or snake_case keys). */
 export function cinemaGrade(spec = {}) {
   return normalizeObject(spec);
@@ -672,6 +714,7 @@ export const Film = Symbol.for("vello-motion.Film");
 export const SceneSlide = Symbol.for("vello-motion.SceneSlide");
 export const Scene = Symbol.for("vello-motion.Scene");
 export const Backdrop = Symbol.for("vello-motion.Backdrop");
+export const ShaderLayer = Symbol.for("vello-motion.ShaderLayer");
 export const FlexBox = Symbol.for("vello-motion.FlexBox");
 export const Rect = Symbol.for("vello-motion.Rect");
 export const Text = Symbol.for("vello-motion.Text");
@@ -710,9 +753,12 @@ const NODE_TYPE_NAMES = new Map([
 function buildSceneIr(props, children, defaults = {}) {
   const backdrops = [];
   const nodes = [];
+  let childShader = undefined;
   for (const child of children) {
     if (child && child.__backdrop) {
       backdrops.push(child.spec);
+    } else if (child && child.__shader_layer) {
+      childShader = child.spec;
     } else if (child) {
       nodes.push(child);
     }
@@ -739,6 +785,11 @@ function buildSceneIr(props, children, defaults = {}) {
   }
   if (props.cinema !== undefined) {
     scene.cinema = normalizeObject(props.cinema);
+  }
+  if (props.shader !== undefined) {
+    scene.shader = shaderLayer(props.shader);
+  } else if (childShader !== undefined) {
+    scene.shader = childShader;
   }
   if (props.grade !== undefined) {
     scene.grade = normalizeObject(props.grade);
@@ -861,6 +912,11 @@ export function h(type, rawProps, ...rawChildren) {
   if (type === Backdrop) {
     const spec = normalizeObject(props);
     return { __backdrop: true, spec };
+  }
+
+  if (type === ShaderLayer) {
+    const spec = shaderLayer(props);
+    return { __shader_layer: true, spec };
   }
 
   // Inline rich text span child (`src/viz.rs::RichSpan`)

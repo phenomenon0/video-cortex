@@ -18,11 +18,15 @@ pub mod mcp;
 pub mod output;
 pub mod render;
 pub mod scaffold;
+pub mod shader_fx;
 pub mod storyboard;
 pub mod svg_path;
 pub mod timeline;
 pub mod video_clip;
 pub mod viz;
+
+pub use crate::cinema_gpu::render_shader_still_png;
+pub use crate::shader_fx::ShaderRenderReport;
 
 use crate::assets::AssetLibrary;
 use crate::audio::{AudioMapSpec, coupled_transition_audio, mix_audio_map_with_assets};
@@ -436,11 +440,12 @@ fn render_scene_internal(
             None,
         )?;
         let scene_has_grade = scene_ir.grade.as_ref().is_some_and(|g| g.is_active());
-        if scene_ir.cinema.is_some() || scene_has_grade {
+        if scene_ir.cinema.is_some() || scene_ir.shader.is_some() || scene_has_grade {
             let sub = CinemaSliceSubmission {
                 vello_scene: &scene,
                 base_color,
                 cinema: scene_ir.cinema.as_ref(),
+                shader: scene_ir.shader.as_ref(),
                 grade: scene_ir.grade.as_ref(),
                 local_frame: frame_idx,
                 fps: fps as f64,
@@ -744,6 +749,7 @@ fn render_film_internal(
             || active.iter().any(|s| {
                 let sc = &film.scenes[s.scene_index].scene;
                 sc.cinema.is_some()
+                    || sc.shader.is_some()
                     || sc.grade.as_ref().is_some_and(|g| g.is_active())
                     || s.transition.requires_gpu_shader()
             });
@@ -783,6 +789,7 @@ fn render_film_internal(
                     vello_scene: &slice_scenes[s_i],
                     base_color: base_colors[s_i],
                     cinema: entry.scene.cinema.as_ref(),
+                    shader: entry.scene.shader.as_ref(),
                     grade: merged_grades[s_i].as_ref(),
                     local_frame: slice.local_frame,
                     fps: fps as f64,

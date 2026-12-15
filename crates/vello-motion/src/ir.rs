@@ -150,6 +150,9 @@ pub struct SceneIr {
     /// Optional 2.5D/3D PBR cinema rig + optical post-FX pass rendered behind 2D Vello nodes.
     #[serde(default)]
     pub cinema: Option<crate::cinema3d::CinemaConfig>,
+    /// Optional procedural GLSL / Shadertoy / WGSL shader layer rendered into the HDR pipeline.
+    #[serde(default)]
+    pub shader: Option<crate::shader_fx::ShaderLayerConfig>,
     /// Optional Cinema Grade / Vizvim Film Stock / AgX / `.cube` LUT applied to 2D or 3D scenes.
     #[serde(default)]
     pub grade: Option<crate::grade::CinemaGradeConfig>,

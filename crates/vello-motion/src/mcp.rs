@@ -1,25 +1,32 @@
 //! Native Zero-Dependency Stdio MCP (Model Context Protocol, JSON-RPC 2.0) Server.
 //!
-//! Exposes 13 coarse, high-leverage Video Cortex studio tools directly in any MCP-capable
+//! Exposes 16 coarse, high-leverage Video Cortex studio tools directly in any MCP-capable
 //! agent's tool schema (`video-cortex mcp`) — eliminating blind CLI flag guessing while
 //! staying lightweight, self-describing, and 100% backed by the canonical Rust engine.
 
+use crate::assets::AssetLibrary;
 use crate::captions::{CaptionConfig, CaptionStyle, apply_word_captions_to_film};
 use crate::catalog::{
     build_engine_catalog, pick_film_scene_for_preview, render_look_specimen_from_image,
     render_look_specimen_sheet,
 };
 use crate::fonts::FontLibrary;
-use crate::grade::validate_grade_and_lut;
+use crate::grade::{CinemaGradeConfig, validate_grade_and_lut};
+use crate::ir::AnimValue;
 use crate::layout::compute_scene_layout_with_assets;
 use crate::output::VideoEncoder;
 use crate::scaffold::{ScaffoldConfig, scaffold_project};
+use crate::shader_fx::{
+    ShaderLayerConfig, resolve_shader_source, transpile_glsl_to_wgsl,
+};
 use crate::storyboard::{
     StoryboardConfig, apply_direction_to_film, generate_storyboard, load_direction_overrides,
     wrap_scene_as_film,
 };
 use crate::timeline::CompiledFilmTimeline;
-use crate::{LoadedInput, RenderConfig, load_input_ir, render_input};
+use crate::{
+    LoadedInput, RenderConfig, load_input_ir, render_input, render_shader_still_png,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -241,6 +248,52 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer", "description": "Max image/page results (default 6)" }
                 }
             }
+        },
+        {
+            "name": "vc_shader_search",
+            "description": "Search, list collections, or inspect source + uniforms from the 1,001-study GLSL Reference Library (`shaders/gallery/`). Inspo-First, Bespoke-by-Default: study lighting, SDF, material, and motion recipes here to author custom scene shaders tailored to the film (attach a gallery `shader://` verbatim only when it is an exact match).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "collections", "inspect"], "description": "Operation (default 'search')" },
+                    "query": { "type": "string", "description": "Keyword search across titles, tags, collections, and uniforms" },
+                    "collection": { "type": "string", "description": "Optional collection slug (e.g. mechanical, fluids, urban, showcases)" },
+                    "dialect": { "type": "string", "enum": ["glsl_study", "shadertoy", "wgsl"] },
+                    "shader_id": { "type": "string", "description": "Required when action='inspect' (e.g. mechanical/02_involute_gear_pair)" },
+                    "limit": { "type": "integer", "description": "Max search results (default 20)" }
+                }
+            }
+        },
+        {
+            "name": "vc_shader_validate",
+            "description": "Compile and validate GLSL ES 3.00, Shadertoy (`mainImage`), or WGSL fragment shader source through Video Cortex's pure-Rust Naga 30 -> WGSL compiler (CPU-only, zero Chromium), returning reflected custom uniforms or exact compiler diagnostics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "src": { "type": "string", "description": "Gallery URI (`shader://<collection>/<slug>`) or local `.glsl`/`.wgsl` path" },
+                    "inline": { "type": "string", "description": "Inline GLSL ES 3.00 / Shadertoy / WGSL source code (overrides `src`)" },
+                    "y_flip": { "type": "boolean", "description": "Flip gl_FragCoord.y to WebGL2/Shadertoy bottom-left convention (default true)" }
+                }
+            }
+        },
+        {
+            "name": "vc_shader_preview",
+            "description": "Render a live headless Vulkan GPU preview PNG of a bespoke or gallery GLSL/Shadertoy/WGSL shader with optional Vizvim film look grading and custom uniform overrides.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["out_png"],
+                "properties": {
+                    "src": { "type": "string", "description": "Gallery URI (`shader://<collection>/<slug>`) or local `.glsl`/`.wgsl` path" },
+                    "inline": { "type": "string", "description": "Inline GLSL ES 3.00 / Shadertoy / WGSL source code (overrides `src`)" },
+                    "out_png": { "type": "string", "description": "Output PNG still path" },
+                    "time": { "type": "number", "description": "Time in seconds (default 1.2)" },
+                    "width": { "type": "integer", "description": "Preview width in px (default 640)" },
+                    "height": { "type": "integer", "description": "Preview height in px (default 480)" },
+                    "look": { "type": "string", "description": "Optional Vizvim look preset (e.g. kodak_500t, barry_lyndon, noir_35mm)" },
+                    "uniforms": { "type": "object", "description": "Optional map of custom uniform name -> numeric/boolean value" },
+                    "y_flip": { "type": "boolean", "description": "Flip gl_FragCoord.y (default true)" }
+                }
+            }
         }
     ])
 }
@@ -443,6 +496,10 @@ fn handle_tool_call(name: &str, args: &Value) -> Result<Value> {
                     {
                         validate_grade_and_lut(g, &assets)?;
                     }
+                    if let Some(ref sh) = ir.shader {
+                        let src = resolve_shader_source(sh, &assets)?;
+                        let _ = transpile_glsl_to_wgsl(&src, sh.y_flip)?;
+                    }
                     let mut fonts = FontLibrary::new(ir.fonts.clone());
                     let boxes = compute_scene_layout_with_assets(&ir, &mut fonts, Some(&mut assets), 0.0)?;
                     Ok(json!({
@@ -469,6 +526,10 @@ fn handle_tool_call(name: &str, args: &Value) -> Result<Value> {
                             && let Some(ref g) = c.post_fx.grade
                         {
                             validate_grade_and_lut(g, &assets)?;
+                        }
+                        if let Some(ref sh) = entry.scene.shader {
+                            let src = resolve_shader_source(sh, &assets)?;
+                            let _ = transpile_glsl_to_wgsl(&src, sh.y_flip)?;
                         }
                         let mut fonts = FontLibrary::new(entry.scene.fonts.clone());
                         total_nodes += compute_scene_layout_with_assets(
@@ -739,6 +800,128 @@ fn handle_tool_call(name: &str, args: &Value) -> Result<Value> {
             let stdout = run_python_tool("browser_source.py", &cli)?;
             Ok(serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout })))
         }
+        "vc_shader_search" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("search");
+            let mut cli = Vec::new();
+            match action {
+                "collections" => {
+                    cli.push("collections".to_string());
+                }
+                "inspect" => {
+                    let sid = args
+                        .get("shader_id")
+                        .and_then(|v| v.as_str())
+                        .context("Missing `shader_id` for action='inspect'")?;
+                    cli.push("inspect".to_string());
+                    cli.push(sid.to_string());
+                }
+                "search" => {
+                    cli.push("search".to_string());
+                    cli.push(args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string());
+                    if let Some(col) = args.get("collection").and_then(|v| v.as_str())
+                        && !col.trim().is_empty()
+                    {
+                        cli.push("--collection".to_string());
+                        cli.push(col.to_string());
+                    }
+                    if let Some(d) = args.get("dialect").and_then(|v| v.as_str())
+                        && !d.trim().is_empty()
+                    {
+                        cli.push("--dialect".to_string());
+                        cli.push(d.to_string());
+                    }
+                    let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20);
+                    cli.push("--limit".to_string());
+                    cli.push(lim.to_string());
+                }
+                other => bail!("Unsupported vc_shader_search action `{other}`"),
+            }
+            cli.push("--json".to_string());
+            let stdout = run_python_tool("shader_gallery.py", &cli)?;
+            Ok(serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout })))
+        }
+        "vc_shader_validate" => {
+            let mut cfg = ShaderLayerConfig::default();
+            if let Some(s) = args.get("src").and_then(|v| v.as_str()) {
+                cfg.src = s.to_string();
+            }
+            if let Some(inl) = args.get("inline").and_then(|v| v.as_str())
+                && !inl.trim().is_empty()
+            {
+                cfg.inline = Some(inl.to_string());
+            }
+            if let Some(yf) = args.get("y_flip").and_then(|v| v.as_bool()) {
+                cfg.y_flip = yf;
+            }
+            let assets = AssetLibrary::new(Default::default(), None, true);
+            let source = resolve_shader_source(&cfg, &assets)?;
+            let compiled = transpile_glsl_to_wgsl(&source, cfg.y_flip)?;
+            Ok(json!({
+                "ok": true,
+                "dialect": compiled.dialect,
+                "uses_channels": compiled.uses_channels,
+                "uniforms": compiled.uniforms,
+                "wgsl_bytes": compiled.wgsl.len(),
+                "lines": source.lines().count()
+            }))
+        }
+        "vc_shader_preview" => {
+            let out_png = PathBuf::from(
+                args.get("out_png")
+                    .and_then(|v| v.as_str())
+                    .context("Missing `out_png`")?,
+            );
+            let mut cfg = ShaderLayerConfig::default();
+            if let Some(s) = args.get("src").and_then(|v| v.as_str()) {
+                cfg.src = s.to_string();
+            }
+            if let Some(inl) = args.get("inline").and_then(|v| v.as_str())
+                && !inl.trim().is_empty()
+            {
+                cfg.inline = Some(inl.to_string());
+            }
+            if let Some(yf) = args.get("y_flip").and_then(|v| v.as_bool()) {
+                cfg.y_flip = yf;
+            }
+            if let Some(umap) = args.get("uniforms").and_then(|v| v.as_object()) {
+                for (k, v) in umap {
+                    if let Some(f) = v.as_f64() {
+                        cfg.uniforms.insert(k.clone(), AnimValue::Constant(f));
+                    } else if let Some(b) = v.as_bool() {
+                        cfg.uniforms
+                            .insert(k.clone(), AnimValue::Constant(if b { 1.0 } else { 0.0 }));
+                    }
+                }
+            }
+            let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(640) as u32;
+            let height = args.get("height").and_then(|v| v.as_u64()).unwrap_or(480) as u32;
+            let time = args.get("time").and_then(|v| v.as_f64()).unwrap_or(1.2);
+            let grade = args.get("look").and_then(|v| v.as_str()).and_then(|l| {
+                let t = l.trim();
+                if t.is_empty() || t.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(CinemaGradeConfig {
+                        look: Some(t.to_string()),
+                        ..CinemaGradeConfig::default()
+                    })
+                }
+            });
+            let mut assets = AssetLibrary::new(Default::default(), None, true);
+            let rep = render_shader_still_png(
+                &cfg,
+                width.clamp(64, 3840),
+                height.clamp(64, 3840),
+                time,
+                grade.as_ref(),
+                &mut assets,
+                &out_png,
+            )?;
+            Ok(serde_json::to_value(&rep)?)
+        }
         other => bail!("Unknown Video Cortex MCP tool `{other}`"),
     }
 }
@@ -867,7 +1050,7 @@ mod tests {
         let list = handle_mcp_request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
             .expect("tools/list response");
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 16);
 
         let call = handle_mcp_request(&json!({
             "jsonrpc": "2.0",

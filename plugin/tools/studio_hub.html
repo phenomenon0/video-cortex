@@ -291,6 +291,10 @@
           <span>2. Storyboard Studio</span>
           <span class="nav-meta" id="nav-sb-meta">—</span>
         </button>
+        <button type="button" class="nav-btn" data-tab="shaders">
+          <span>3. Shader Lab</span>
+          <span class="nav-meta" id="nav-sh-meta">1,000 shaders</span>
+        </button>
         <button type="button" class="nav-btn" data-tab="looks">
           <span>Looks &amp; Transitions</span>
           <span class="nav-meta">16 / 21</span>
@@ -310,6 +314,7 @@
       <div class="nav-label" style="padding:0 8px;">Direct Full-Page Links</div>
       <a class="ext-link" id="link-mb" href="/moodboard/index.html" target="_blank" rel="noopener"><span>Moodboard Studio</span><span>↗</span></a>
       <a class="ext-link" id="link-sb" href="/storyboard/index.html" target="_blank" rel="noopener"><span>Storyboard Studio</span><span>↗</span></a>
+      <a class="ext-link" id="link-sh" href="/shader-lab" target="_blank" rel="noopener"><span>Shader Lab</span><span>↗</span></a>
       <a class="ext-link" id="link-mp4" href="/cinema_v2.mp4" target="_blank" rel="noopener"><span>Download Rendered MP4</span><span>↗</span></a>
     </div>
   </aside>
@@ -363,6 +368,13 @@
                 </div>
                 <div class="stage-row">
                   <div>
+                    <strong>Stage 3 · Shader Lab (Inspo &amp; Remix)</strong>
+                    <span>1,000 GLSL study references, Fork &amp; Remix custom shaders, live Vulkan GPU preview &amp; scene attachment</span>
+                  </div>
+                  <button type="button" data-jump="shaders">Open</button>
+                </div>
+                <div class="stage-row">
+                  <div>
                     <strong>Vizvim Film Looks &amp; Transitions</strong>
                     <span>16 looks, 11 photochemical stocks, AgX/OpenDRT, 21 dual-frame transitions</span>
                   </div>
@@ -409,6 +421,10 @@
       <iframe class="studio-frame" id="frame-storyboard" title="Stage 2 Visual Storyboard Studio"></iframe>
     </section>
 
+    <section class="panel panel-frame" id="tab-shaders">
+      <iframe class="studio-frame" id="frame-shaders" title="Stage 3 Procedural Shader Lab"></iframe>
+    </section>
+
     <section class="panel" id="tab-looks">
       <div class="canvas">
         <h1 class="page-title">Vizvim Film Looks &amp; GPU Transitions</h1>
@@ -439,7 +455,7 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
 
 (function () {
   let PROJ = window.__STUDIO_PROJECT__ || {};
-  const loadedFrames = { moodboard: false, storyboard: false };
+  const loadedFrames = { moodboard: false, storyboard: false, shaders: false };
 
   function toast(msg) {
     const el = document.getElementById("toast");
@@ -474,6 +490,10 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
       document.getElementById("frame-storyboard").src = PROJ.storyboard_url;
       loadedFrames.storyboard = true;
     }
+    if (tab === "shaders" && !loadedFrames.shaders) {
+      document.getElementById("frame-shaders").src = PROJ.shader_lab_url || "/shader-lab";
+      loadedFrames.shaders = true;
+    }
   }
 
   document.querySelectorAll(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
@@ -500,6 +520,11 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
     document.getElementById("m-title").textContent = p.title || "Video Cortex Studio";
     document.getElementById("nav-mb-meta").textContent = p.moodboard_count ? `${p.moodboard_count} pins` : "—";
     document.getElementById("nav-sb-meta").textContent = p.storyboard_scenes ? `${p.storyboard_scenes} scenes` : "—";
+    if (p.shader_count > 0) {
+      document.getElementById("nav-sh-meta").textContent = `${Number(p.shader_count).toLocaleString()} shaders`;
+    } else {
+      document.getElementById("nav-sh-meta").textContent = "1,000 shaders";
+    }
 
     const meta = [];
     if (p.resolution) meta.push(`<span class="meta-pill">${p.resolution} · ${p.fps || 30}fps</span>`);
@@ -527,6 +552,7 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
 
     if (p.moodboard_url) document.getElementById("link-mb").href = p.moodboard_url;
     if (p.storyboard_url) document.getElementById("link-sb").href = p.storyboard_url;
+    if (p.shader_lab_url) document.getElementById("link-sh").href = p.shader_lab_url;
     const capBtn = document.getElementById("captions-btn");
     if (capBtn) capBtn.style.display = p.has_voice_timeline ? "inline-flex" : "none";
 
@@ -668,13 +694,23 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
       document.getElementById("looks-hero-img").src = src;
     }
   }
+  async function onShaderApplied(payload) {
+    if (!payload) return;
+    toast(`Shader applied to ${payload.scene_id || "scene"} — ready to render`);
+    try {
+      const pr = await fetch("/api/project");
+      if (pr.ok) renderProject(await pr.json());
+    } catch (_) {}
+  }
   window.addEventListener("message", (ev) => {
     if (ev.data && ev.data.type === "vc:moodboard_sync") onMoodboardSync(ev.data.payload);
+    if (ev.data && ev.data.type === "vc:shader_applied") onShaderApplied(ev.data.payload);
   });
   if (typeof BroadcastChannel !== "undefined") {
     const ch = new BroadcastChannel("video_cortex_sync");
     ch.addEventListener("message", (ev) => {
       if (ev.data && ev.data.type === "vc:moodboard_sync") onMoodboardSync(ev.data.payload);
+      if (ev.data && ev.data.type === "vc:shader_applied") onShaderApplied(ev.data.payload);
     });
   }
 
@@ -684,6 +720,10 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
     const lbl = next === "dark" ? "Light" : "Dark";
     document.getElementById("theme-btn").textContent = lbl;
     document.getElementById("m-theme").textContent = lbl;
+    const shFrame = document.getElementById("frame-shaders");
+    if (shFrame && shFrame.contentWindow) {
+      try { shFrame.contentWindow.postMessage({ type: "vc:theme", theme: next }, "*"); } catch (_) {}
+    }
   };
   document.getElementById("theme-btn").addEventListener("click", toggleTheme);
   document.getElementById("m-theme").addEventListener("click", toggleTheme);

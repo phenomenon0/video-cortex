@@ -11,27 +11,35 @@ use crate::cinema3d::{
     build_sparks_mesh, eval_camera, eval_color_rgb, eval_transform3d, parse_glb_scene,
 };
 use crate::grade::{CinemaGradeConfig, CubeLut3D, ResolvedGrade, resolve_grade};
+use crate::shader_fx::{
+    CompiledShaderProgram, ShaderLayerConfig, ShaderRenderReport, eval_shader_uniforms,
+    resolve_shader_source, transpile_glsl_to_wgsl,
+};
 use crate::timeline::TransitionKind;
 use crate::video_clip::is_video_uri;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 use wgpu::util::DeviceExt;
 use wgpu::{
-    AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+    AddressMode, Backends, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
-    BlendFactor, BlendOperation, BlendState, BufferBindingType, BufferUsages, Color,
-    ColorTargetState, ColorWrites, CommandEncoder, CompareFunction, DepthBiasState,
-    DepthStencilState, Device, Extent3d, FilterMode, FragmentState, FrontFace, IndexFormat,
-    LoadOp, Operations, Origin3d, PipelineCompilationOptions, PipelineLayoutDescriptor,
-    PolygonMode, PrimitiveState, PrimitiveTopology, Queue, RenderPassColorAttachment,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, StencilState, StoreOp, TexelCopyBufferLayout, TexelCopyTextureInfo,
-    Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    BlendFactor, BlendOperation, BlendState, BufferBindingType, BufferDescriptor, BufferUsages,
+    Color, ColorTargetState, ColorWrites, CommandEncoder, CommandEncoderDescriptor,
+    CompareFunction, DepthBiasState, DepthStencilState, Device, DeviceDescriptor, ErrorFilter,
+    Extent3d, FilterMode, FragmentState, FrontFace, IndexFormat, Instance, InstanceDescriptor,
+    LoadOp, MapMode, Operations, Origin3d, PipelineCompilationOptions, PipelineLayout,
+    PipelineLayoutDescriptor, PollType, PolygonMode, PowerPreference, PrimitiveState,
+    PrimitiveTopology, Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, RequestAdapterOptions, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
+    StencilState, StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 
 #[repr(C)]
@@ -98,6 +106,98 @@ struct TransitionUniforms {
     extra: [u32; 4],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ShaderComposeUniforms {
+    base_color_lin: [f32; 4],
+    params: [f32; 4], // x = opacity, y = blend_mode_id, z = 0, w = 0
+}
+
+const SHADER_COMPOSE_WGSL: &str = r#"
+struct ShaderComposeUniforms {
+    base_color_lin: vec4<f32>,
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> cu: ShaderComposeUniforms;
+@group(0) @binding(1) var shader_tex: texture_2d<f32>;
+@group(0) @binding(2) var linear_sampler: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+struct FragOut {
+    @location(0) hdr_color: vec4<f32>,
+    @location(1) aux: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var uvs = array<vec2<f32>, 3>(
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(2.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+    );
+    var out: VsOut;
+    out.pos = vec4<f32>(positions[vid], 0.0, 1.0);
+    out.uv = uvs[vid];
+    return out;
+}
+
+fn srgb_to_lin(c: vec3<f32>) -> vec3<f32> {
+    let cc = max(c, vec3<f32>(0.0));
+    let lo = cc / 12.92;
+    let hi = pow((cc + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, cc <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_main(in: VsOut) -> FragOut {
+    let raw = textureSample(shader_tex, linear_sampler, in.uv);
+    let clamped = clamp(raw.rgb, vec3<f32>(0.0), vec3<f32>(16.0));
+    let src_lin = srgb_to_lin(clamped);
+    let base_lin = cu.base_color_lin.rgb;
+    let opacity = clamp(cu.params.x, 0.0, 1.0);
+    let mode = u32(cu.params.y + 0.5);
+
+    var out_lin = mix(base_lin, src_lin, opacity);
+    if (mode == 1u) {
+        // Alpha
+        let a = clamp(raw.a, 0.0, 1.0) * opacity;
+        out_lin = mix(base_lin, src_lin, a);
+    } else if (mode == 2u) {
+        // Add
+        out_lin = base_lin + src_lin * opacity;
+    } else if (mode == 3u) {
+        // Screen
+        let b1 = clamp(base_lin, vec3<f32>(0.0), vec3<f32>(1.0));
+        let s1 = clamp(src_lin, vec3<f32>(0.0), vec3<f32>(1.0));
+        let scr = vec3<f32>(1.0) - (vec3<f32>(1.0) - b1) * (vec3<f32>(1.0) - s1);
+        out_lin = mix(base_lin, scr, opacity);
+    } else if (mode == 4u) {
+        // Multiply
+        out_lin = mix(base_lin, base_lin * src_lin, opacity);
+    }
+
+    var out: FragOut;
+    out.hdr_color = vec4<f32>(max(out_lin, vec3<f32>(0.0)), 1.0);
+    out.aux = vec4<f32>(80.0, 0.0, 0.0, 0.0);
+    return out;
+}
+"#;
+
+struct CachedShaderPipeline {
+    program: CompiledShaderProgram,
+    pipeline: RenderPipeline,
+}
+
 struct GpuLut3DEntry {
     _texture: Texture,
     view: TextureView,
@@ -109,6 +209,8 @@ struct GpuLut3DEntry {
 struct GpuTextureEntry {
     _texture: Texture,
     view: TextureView,
+    width: u32,
+    height: u32,
     has_alpha: bool,
     is_hdr_float: bool,
 }
@@ -175,19 +277,27 @@ pub struct CinemaGpuPipeline {
     halo_prepare_pipeline: RenderPipeline,
     halo_blur_pipeline: RenderPipeline,
     transition_pipeline: RenderPipeline,
+    shader_compose_1x_pipeline: RenderPipeline,
+    shader_compose_4x_pipeline: RenderPipeline,
     shadow_frame_bgl: BindGroupLayout,
     frame_bgl: BindGroupLayout,
     object_bgl: BindGroupLayout,
     postfx_bgl: BindGroupLayout,
     halo_bgl: BindGroupLayout,
     transition_bgl: BindGroupLayout,
+    shader_bgl: BindGroupLayout,
+    shader_pipeline_layout: PipelineLayout,
+    shader_compose_bgl: BindGroupLayout,
     linear_sampler: Sampler,
     shadow_sampler: Sampler,
     white_tex: GpuTextureEntry,
+    black_tex: GpuTextureEntry,
     flat_normal_tex: GpuTextureEntry,
     identity_lut: GpuLut3DEntry,
     _shadow_tex: Texture,
     shadow_view: TextureView,
+    _shader_rt_tex: Texture,
+    shader_rt_view: TextureView,
     _hdr_msaa_tex: Texture,
     hdr_msaa_view: TextureView,
     _aux_msaa_tex: Texture,
@@ -216,6 +326,7 @@ pub struct CinemaGpuPipeline {
     video_texture_cache: HashMap<String, GpuVideoTextureEntry>,
     lut_cache: HashMap<String, GpuLut3DEntry>,
     glb_cache: HashMap<String, Arc<GpuGlbScene>>,
+    shader_cache: HashMap<String, CachedShaderPipeline>,
 }
 
 impl CinemaGpuPipeline {
@@ -243,6 +354,8 @@ impl CinemaGpuPipeline {
 
         let white_img = DecodedImage::from_rgba(1, 1, vec![255, 255, 255, 255])?;
         let white_tex = upload_rgba_texture(device, queue, "cinema-white-1x1", &white_img);
+        let black_img = DecodedImage::from_rgba(1, 1, vec![0, 0, 0, 0])?;
+        let black_tex = upload_rgba_texture(device, queue, "cinema-black-1x1", &black_img);
         let flat_n_img = DecodedImage::from_rgba(1, 1, vec![128, 128, 255, 255])?;
         let flat_normal_tex = upload_rgba_texture(device, queue, "cinema-flat-normal-1x1", &flat_n_img);
 
@@ -302,6 +415,8 @@ impl CinemaGpuPipeline {
 
         let (hdr_msaa_tex, hdr_msaa_view) = make_msaa_rt("cinema-hdr-msaa4", TextureFormat::Rgba16Float);
         let (aux_msaa_tex, aux_msaa_view) = make_msaa_rt("cinema-aux-msaa4", TextureFormat::Rgba16Float);
+        let (shader_rt_tex, shader_rt_view) =
+            make_rt("cinema-shader-rt", TextureFormat::Rgba16Float, TextureUsages::empty());
         let (hdr_tex, hdr_view) = make_rt("cinema-hdr-rt", TextureFormat::Rgba16Float, TextureUsages::empty());
         let (aux_tex, aux_view) = make_rt("cinema-aux-rt", TextureFormat::Rgba16Float, TextureUsages::empty());
         let (depth_tex, depth_view) = make_msaa_rt("cinema-depth-msaa4", TextureFormat::Depth32Float);
@@ -923,6 +1038,159 @@ impl CinemaGpuPipeline {
             cache: None,
         });
 
+        // Procedural GLSL / Shadertoy / WGSL Shader Layer layout + HDR compose pipelines
+        let shader_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("cinema-shader-fx-bgl"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let shader_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("cinema-shader-fx-layout"),
+            bind_group_layouts: &[Some(&shader_bgl)],
+            immediate_size: 0,
+        });
+
+        let shader_compose_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("cinema-shader-compose-bgl"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let shader_compose_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("cinema-shader-compose-shader"),
+            source: ShaderSource::Wgsl(SHADER_COMPOSE_WGSL.into()),
+        });
+        let shader_compose_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("cinema-shader-compose-layout"),
+            bind_group_layouts: &[Some(&shader_compose_bgl)],
+            immediate_size: 0,
+        });
+        let make_shader_compose_pipe = |label: &str, sample_count: u32| -> RenderPipeline {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shader_compose_layout),
+                vertex: VertexState {
+                    module: &shader_compose_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(FragmentState {
+                    module: &shader_compose_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: PipelineCompilationOptions::default(),
+                    targets: &[
+                        Some(ColorTargetState {
+                            format: TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        }),
+                        Some(ColorTargetState {
+                            format: TextureFormat::Rgba16Float,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        }),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shader_compose_1x_pipeline = make_shader_compose_pipe("cinema-shader-compose-1x", 1);
+        let shader_compose_4x_pipeline =
+            make_shader_compose_pipe("cinema-shader-compose-4x", PBR_MSAA_SAMPLES);
+
         Ok(Self {
             width,
             height,
@@ -934,19 +1202,27 @@ impl CinemaGpuPipeline {
             halo_prepare_pipeline,
             halo_blur_pipeline,
             transition_pipeline,
+            shader_compose_1x_pipeline,
+            shader_compose_4x_pipeline,
             shadow_frame_bgl,
             frame_bgl,
             object_bgl,
             postfx_bgl,
             halo_bgl,
             transition_bgl,
+            shader_bgl,
+            shader_pipeline_layout,
+            shader_compose_bgl,
             linear_sampler,
             shadow_sampler,
             white_tex,
+            black_tex,
             flat_normal_tex,
             identity_lut,
             _shadow_tex: shadow_tex,
             shadow_view,
+            _shader_rt_tex: shader_rt_tex,
+            shader_rt_view,
             _hdr_msaa_tex: hdr_msaa_tex,
             hdr_msaa_view,
             _aux_msaa_tex: aux_msaa_tex,
@@ -975,6 +1251,7 @@ impl CinemaGpuPipeline {
             video_texture_cache: HashMap::new(),
             lut_cache: HashMap::new(),
             glb_cache: HashMap::new(),
+            shader_cache: HashMap::new(),
         })
     }
 
@@ -1292,6 +1569,73 @@ impl CinemaGpuPipeline {
         self.texture_cache.get(key).map(|e| &e.view)
     }
 
+    fn get_texture_dims(&self, key: &str) -> Option<(u32, u32)> {
+        if let Some(v) = self.video_texture_cache.get(key) {
+            return Some((v.width, v.height));
+        }
+        self.texture_cache.get(key).map(|e| (e.width, e.height))
+    }
+
+    /// Compile (once per SHA-256 source hash + y_flip) and cache a procedural shader pipeline.
+    fn ensure_shader_pipeline(
+        &mut self,
+        device: &Device,
+        source: &str,
+        y_flip: bool,
+    ) -> Result<String> {
+        let key = format!(
+            "{}:flip{}",
+            cowrie_core::sha256::sha256_hex(source.as_bytes()),
+            u8::from(y_flip)
+        );
+        if self.shader_cache.contains_key(&key) {
+            return Ok(key);
+        }
+
+        let program = transpile_glsl_to_wgsl(source, y_flip)?;
+
+        let error_scope = device.push_error_scope(ErrorFilter::Validation);
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("cinema-shader-fx-module"),
+            source: ShaderSource::Wgsl(program.wgsl.as_str().into()),
+        });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("cinema-shader-fx-pipeline"),
+            layout: Some(&self.shader_pipeline_layout),
+            vertex: VertexState {
+                module: &module,
+                entry_point: Some(&program.vertex_entry),
+                compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some(&program.fragment_entry),
+                compilation_options: PipelineCompilationOptions::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        if let Some(err) = pollster::block_on(error_scope.pop()) {
+            return Err(anyhow!("wgpu shader pipeline validation failed: {err}"));
+        }
+
+        self.shader_cache
+            .insert(key.clone(), CachedShaderPipeline { program, pipeline });
+        Ok(key)
+    }
+
     fn ensure_glb(
         &mut self,
         device: &Device,
@@ -1373,14 +1717,237 @@ impl CinemaGpuPipeline {
         slice_alpha: f32,
         clip_x_norm: Option<[f32; 2]>,
     ) -> Result<()> {
+        self.render_cinema_pass_with_shader(
+            device,
+            queue,
+            encoder,
+            cinema,
+            has_3d,
+            None,
+            grade_override,
+            assets,
+            frame_u32,
+            fps,
+            None,
+            base_color,
+            target,
+            clear_target,
+            slice_alpha,
+            clip_x_norm,
+        )
+    }
+
+    /// Encode optional procedural GLSL/Shadertoy/WGSL shader layer, optional 3D PBR + 2.5D cutouts,
+    /// Vizvim quarter-res Halation field, and Cinema Grade / Film Stock / LUT / Vello 2D overlay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_cinema_pass_with_shader(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        cinema: &CinemaConfig,
+        has_3d: bool,
+        shader: Option<&ShaderLayerConfig>,
+        grade_override: Option<&CinemaGradeConfig>,
+        assets: &mut AssetLibrary,
+        frame_u32: u32,
+        fps: f64,
+        time_sec_override: Option<f64>,
+        base_color: vello::peniko::Color,
+        target: CinemaRenderTarget<'_>,
+        clear_target: bool,
+        slice_alpha: f32,
+        clip_x_norm: Option<[f32; 2]>,
+    ) -> Result<()> {
         let f = frame_u32 as f64;
         let prev_f = (f - 1.0).max(0.0);
-        let t_sec_f64 = f / fps.max(1.0);
+        let t_sec_f64 = time_sec_override.unwrap_or(f / fps.max(1.0));
         let t_sec = t_sec_f64 as f32;
         let aspect = (self.width as f32) / (self.height.max(1) as f32);
 
         let cam = eval_camera(&cinema.camera, f, fps, aspect);
         let prev_cam = eval_camera(&cinema.camera, prev_f, fps, aspect);
+
+        let bg_lin_r = (base_color.components[0].max(0.0) as f64).powf(2.2);
+        let bg_lin_g = (base_color.components[1].max(0.0) as f64).powf(2.2);
+        let bg_lin_b = (base_color.components[2].max(0.0) as f64).powf(2.2);
+
+        let has_shader = shader.is_some();
+        let has_hdr_base = has_3d || has_shader;
+
+        // Pass 0S: Procedural GLSL / Shadertoy / WGSL shader -> shader_rt -> linear HDR (+ aux=(80,0,0,0))
+        if let Some(shader_cfg) = shader {
+            let source = resolve_shader_source(shader_cfg, assets)?;
+            let cache_key = self.ensure_shader_pipeline(device, &source, shader_cfg.y_flip)?;
+
+            let mut channel_dims = [(1u32, 1u32); 4];
+            let mut channel_keys: [Option<String>; 4] = [None, None, None, None];
+            for (idx, ch_opt) in shader_cfg.channels.iter().enumerate() {
+                if let Some(ch_src) = ch_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.ensure_texture_at_time(device, queue, assets, ch_src, t_sec_f64)?;
+                    channel_dims[idx] = self.get_texture_dims(ch_src).unwrap_or((1, 1));
+                    channel_keys[idx] = Some(ch_src.to_string());
+                }
+            }
+
+            let cached = self
+                .shader_cache
+                .get(&cache_key)
+                .expect("shader pipeline cached");
+            let u_data = eval_shader_uniforms(
+                shader_cfg,
+                &cached.program,
+                self.width,
+                self.height,
+                frame_u32,
+                fps,
+                time_sec_override,
+                channel_dims,
+            );
+            let shader_ubo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cinema-shader-fx-ubo"),
+                contents: bytemuck::bytes_of(&u_data),
+                usage: BufferUsages::UNIFORM,
+            });
+            let ch_view = |idx: usize| -> &TextureView {
+                channel_keys[idx]
+                    .as_deref()
+                    .and_then(|k| self.get_texture_view(k))
+                    .unwrap_or(&self.black_tex.view)
+            };
+            let shader_bg = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("cinema-shader-fx-bg"),
+                layout: &self.shader_bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: shader_ubo.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(ch_view(0)),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::TextureView(ch_view(1)),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(ch_view(2)),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(ch_view(3)),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::Sampler(&self.linear_sampler),
+                    },
+                ],
+            });
+
+            {
+                let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("cinema-shader-fx-pass"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &self.shader_rt_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::BLACK),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                rp.set_pipeline(&cached.pipeline);
+                rp.set_bind_group(0, &shader_bg, &[]);
+                rp.draw(0..3, 0..1);
+            }
+
+            // Compose shader_rt (display sRGB) -> linear HDR + far-plane aux (80, 0, 0, 0)
+            let shader_opacity = eval_anim(&shader_cfg.opacity, f, fps).clamp(0.0, 1.0) as f32;
+            let comp_u = ShaderComposeUniforms {
+                base_color_lin: [bg_lin_r as f32, bg_lin_g as f32, bg_lin_b as f32, 1.0],
+                params: [shader_opacity, shader_cfg.blend_mode.gpu_id() as f32, 0.0, 0.0],
+            };
+            let comp_ubo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cinema-shader-compose-ubo"),
+                contents: bytemuck::bytes_of(&comp_u),
+                usage: BufferUsages::UNIFORM,
+            });
+            let comp_bg = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("cinema-shader-compose-bg"),
+                layout: &self.shader_compose_bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: comp_ubo.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&self.shader_rt_view),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(&self.linear_sampler),
+                    },
+                ],
+            });
+            let (dst_hdr, dst_aux, comp_pipe) = if has_3d {
+                (
+                    &self.hdr_msaa_view,
+                    &self.aux_msaa_view,
+                    &self.shader_compose_4x_pipeline,
+                )
+            } else {
+                (
+                    &self.hdr_view,
+                    &self.aux_view,
+                    &self.shader_compose_1x_pipeline,
+                )
+            };
+            {
+                let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("cinema-shader-compose-pass"),
+                    color_attachments: &[
+                        Some(RenderPassColorAttachment {
+                            view: dst_hdr,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color::BLACK),
+                                store: StoreOp::Store,
+                            },
+                        }),
+                        Some(RenderPassColorAttachment {
+                            view: dst_aux,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color {
+                                    r: 80.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                    a: 0.0,
+                                }),
+                                store: StoreOp::Store,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                rp.set_pipeline(comp_pipe);
+                rp.set_bind_group(0, &comp_bg, &[]);
+                rp.draw(0..3, 0..1);
+            }
+        }
 
         if has_3d {
             // Assemble up to 4 lights (provide sensible cinematic default key + rim if none specified)
@@ -2164,11 +2731,27 @@ impl CinemaGpuPipeline {
                 }
             }
 
-            let bg_lin_r = (base_color.components[0].max(0.0) as f64).powf(2.2);
-            let bg_lin_g = (base_color.components[1].max(0.0) as f64).powf(2.2);
-            let bg_lin_b = (base_color.components[2].max(0.0) as f64).powf(2.2);
-
             // Pass 1: 4x MSAA 3D PBR + 2.5D Cutouts + Additive Sparks -> Resolved HDR + Depth/Velocity MRT
+            let hdr_load = if has_shader {
+                LoadOp::Load
+            } else {
+                LoadOp::Clear(Color {
+                    r: bg_lin_r,
+                    g: bg_lin_g,
+                    b: bg_lin_b,
+                    a: 1.0,
+                })
+            };
+            let aux_load = if has_shader {
+                LoadOp::Load
+            } else {
+                LoadOp::Clear(Color {
+                    r: 80.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                })
+            };
             let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("cinema-pbr-msaa4-pass"),
                 color_attachments: &[
@@ -2177,12 +2760,7 @@ impl CinemaGpuPipeline {
                         depth_slice: None,
                         resolve_target: Some(&self.hdr_view),
                         ops: Operations {
-                            load: LoadOp::Clear(Color {
-                                r: bg_lin_r,
-                                g: bg_lin_g,
-                                b: bg_lin_b,
-                                a: 1.0,
-                            }),
+                            load: hdr_load,
                             store: StoreOp::Discard,
                         },
                     }),
@@ -2191,12 +2769,7 @@ impl CinemaGpuPipeline {
                         depth_slice: None,
                         resolve_target: Some(&self.aux_view),
                         ops: Operations {
-                            load: LoadOp::Clear(Color {
-                                r: 80.0,
-                                g: 0.0,
-                                b: 0.0,
-                                a: 0.0,
-                            }),
+                            load: aux_load,
                             store: StoreOp::Discard,
                         },
                     }),
@@ -2256,7 +2829,7 @@ impl CinemaGpuPipeline {
             || resolved.diffusion > 0.001
             || resolved.anamorphic_flare > 0.001;
         if needs_halo {
-            self.encode_halation_field(device, encoder, has_3d);
+            self.encode_halation_field(device, encoder, has_hdr_base);
         }
 
         // Combine legacy PostFx knobs with ResolvedGrade knobs
@@ -2315,7 +2888,7 @@ impl CinemaGpuPipeline {
             clip_x: [
                 cx0,
                 cx1,
-                if has_3d { 1.0 } else { 0.0 },
+                if has_hdr_base { 1.0 } else { 0.0 },
                 if resolved.grade_vello_overlay { 1.0 } else { 0.0 },
             ],
             modes: [
@@ -2573,6 +3146,8 @@ fn upload_rgba_texture(
     GpuTextureEntry {
         _texture: texture,
         view,
+        width: img.width,
+        height: img.height,
         has_alpha,
         is_hdr_float: false,
     }
@@ -2619,7 +3194,231 @@ fn upload_hdr_rgba16f_texture(
     GpuTextureEntry {
         _texture: texture,
         view,
+        width: hdr.width,
+        height: hdr.height,
         has_alpha: false,
         is_hdr_float: true,
     }
+}
+
+/// Fast headless Vulkan single-frame GPU preview renderer for any GLSL ES 3.00 / Shadertoy / WGSL
+/// shader (+ optional Vizvim Film Grade look), bypassing Vello init for sub-200ms previews.
+pub fn render_shader_still_png(
+    cfg: &ShaderLayerConfig,
+    width: u32,
+    height: u32,
+    time_sec: f64,
+    grade: Option<&CinemaGradeConfig>,
+    assets: &mut AssetLibrary,
+    out_png: &Path,
+) -> Result<ShaderRenderReport> {
+    if width == 0 || height == 0 {
+        anyhow::bail!("render_shader_still_png requires positive width and height");
+    }
+    let total_start = Instant::now();
+    let source = resolve_shader_source(cfg, assets)?;
+
+    let mut instance_desc = InstanceDescriptor::new_without_display_handle();
+    instance_desc.backends = Backends::VULKAN;
+    let instance = Instance::new(instance_desc);
+    let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .map_err(|e| anyhow!("Failed to acquire headless Vulkan GPU adapter: {e:?}"))?;
+    let info = adapter.get_info();
+    let adapter_name = info.name.clone();
+    let adapter_backend = format!("{:?}", info.backend);
+
+    let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+        label: Some("vello-motion-shader-preview-device"),
+        ..Default::default()
+    }))
+    .context("Failed to request headless wgpu Device for shader preview")?;
+
+    let mut cinema_pipe = CinemaGpuPipeline::new(&device, &queue, width, height)?;
+
+    // Compile shader first so compile_ms is cleanly measured & reported
+    let compile_start = Instant::now();
+    let cache_key = cinema_pipe.ensure_shader_pipeline(&device, &source, cfg.y_flip)?;
+    let compile_ms = compile_start.elapsed().as_secs_f64() * 1000.0;
+    let (dialect, uniforms, uses_channels) = {
+        let entry = cinema_pipe
+            .shader_cache
+            .get(&cache_key)
+            .expect("compiled shader present");
+        (
+            entry.program.dialect,
+            entry.program.uniforms.clone(),
+            entry.program.uses_channels,
+        )
+    };
+
+    let render_start = Instant::now();
+    let out_tex = device.create_texture(&TextureDescriptor {
+        label: Some("shader-preview-out-rgba8"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+
+    let unpadded_bpr = width
+        .checked_mul(4)
+        .context("Shader preview width overflowed u32")?;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+    let staging = device.create_buffer(&BufferDescriptor {
+        label: Some("shader-preview-staging"),
+        size: (padded_bpr as u64) * (height as u64),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+        label: Some("shader-preview-encoder"),
+    });
+
+    // Clear Vello overlay target to transparent so pure shader (+ grade) renders cleanly
+    {
+        let _clear_vello = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("shader-preview-clear-vello"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: cinema_pipe.vello_overlay_view(),
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+
+    let neutral_cinema = CinemaConfig {
+        post_fx: crate::cinema3d::PostFxConfig {
+            dof_enabled: false,
+            dof_max_blur: 0.0,
+            motion_blur_shutter: crate::ir::AnimValue::Constant(0.0),
+            bloom_threshold: 10.0,
+            bloom_intensity: crate::ir::AnimValue::Constant(0.0),
+            vignette: crate::ir::AnimValue::Constant(0.0),
+            film_grain: crate::ir::AnimValue::Constant(0.0),
+            exposure: crate::ir::AnimValue::Constant(1.0),
+            contrast: crate::ir::AnimValue::Constant(1.0),
+            saturation: crate::ir::AnimValue::Constant(1.0),
+            warmth: crate::ir::AnimValue::Constant(0.0),
+            chromatic_aberration: crate::ir::AnimValue::Constant(0.0),
+            ssao_strength: 0.0,
+            ssao_radius: 0.28,
+            grade: None,
+        },
+        ..CinemaConfig::default()
+    };
+
+    let frame_idx = (time_sec.max(0.0) * 30.0).round() as u32;
+    cinema_pipe.render_cinema_pass_with_shader(
+        &device,
+        &queue,
+        &mut encoder,
+        &neutral_cinema,
+        false,
+        Some(cfg),
+        grade,
+        assets,
+        frame_idx,
+        30.0,
+        Some(time_sec),
+        vello::peniko::Color::from_rgba8(0, 0, 0, 255),
+        CinemaRenderTarget::External(&out_view),
+        true,
+        1.0,
+        None,
+    )?;
+
+    encoder.copy_texture_to_buffer(
+        TexelCopyTextureInfo {
+            texture: &out_tex,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bpr),
+                rows_per_image: Some(height),
+            },
+        },
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+
+    queue.submit(Some(encoder.finish()));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    staging.slice(..).map_async(MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(PollType::wait_indefinitely());
+    rx.recv()
+        .context("Shader preview staging channel closed")?
+        .context("Shader preview staging map failed")?;
+
+    let mut rgba_buf = vec![0u8; (unpadded_bpr as usize) * (height as usize)];
+    {
+        let slice = staging.slice(..);
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|e| anyhow!("Failed getting mapped shader preview range: {e:?}"))?;
+        let padded = padded_bpr as usize;
+        let unpadded = unpadded_bpr as usize;
+        let h = height as usize;
+        if padded == unpadded {
+            rgba_buf.copy_from_slice(&mapped[..unpadded * h]);
+        } else {
+            for row in 0..h {
+                rgba_buf[row * unpadded..(row + 1) * unpadded]
+                    .copy_from_slice(&mapped[row * padded..row * padded + unpadded]);
+            }
+        }
+    }
+    staging.unmap();
+    let render_ms = render_start.elapsed().as_secs_f64() * 1000.0;
+
+    crate::output::write_png_rgba(out_png, width, height, &rgba_buf)?;
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(ShaderRenderReport {
+        adapter_name,
+        adapter_backend,
+        width,
+        height,
+        time_sec,
+        dialect,
+        uniforms,
+        uses_channels,
+        compile_ms,
+        render_ms,
+        total_ms,
+        out_png: out_png.to_path_buf(),
+    })
 }

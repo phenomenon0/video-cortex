@@ -992,11 +992,12 @@ pub fn generate_storyboard(
                 (None, None) => None,
             };
             let grade_active = merged_grade.as_ref().is_some_and(|g| g.is_active());
-            if entry.scene.cinema.is_some() || grade_active {
+            if entry.scene.cinema.is_some() || entry.scene.shader.is_some() || grade_active {
                 let sub = CinemaSliceSubmission {
                     vello_scene: &vello_scene,
                     base_color,
                     cinema: entry.scene.cinema.as_ref(),
+                    shader: entry.scene.shader.as_ref(),
                     grade: merged_grade.as_ref(),
                     local_frame: local_f,
                     fps: fps as f64,
@@ -1348,6 +1349,7 @@ mod tests {
                     ..SceneMeta::default()
                 }),
                 cinema: Some(CinemaConfig::default()),
+                shader: None,
                 grade: None,
                 backdrops: Vec::new(),
                 nodes: Vec::new(),
@@ -1495,6 +1497,7 @@ mod tests {
                     fonts: HashMap::new(),
                     meta: None,
                     cinema: None,
+                    shader: None,
                     grade: None,
                     backdrops: Vec::new(),
                     nodes: vec![nested_root],
@@ -1585,6 +1588,7 @@ mod tests {
                     fonts: HashMap::new(),
                     meta: None,
                     cinema: Some(cin),
+                    shader: None,
                     grade: None,
                     backdrops: Vec::new(),
                     nodes: Vec::new(),

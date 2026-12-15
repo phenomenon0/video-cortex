@@ -1,7 +1,8 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vello::AaConfig;
+use vello_motion::assets::AssetLibrary;
 use vello_motion::captions::{CaptionConfig, CaptionStyle, apply_word_captions_to_film};
 use vello_motion::catalog::{
     build_engine_catalog, format_catalog_human, pick_film_scene_for_preview,
@@ -10,11 +11,15 @@ use vello_motion::catalog::{
 use vello_motion::cowrie_bundle::BundleTrust;
 use vello_motion::fonts::FontLibrary;
 use vello_motion::gpu::HeadlessGpu;
-use vello_motion::grade::validate_grade_and_lut;
+use vello_motion::grade::{CinemaGradeConfig, validate_grade_and_lut};
+use vello_motion::ir::AnimValue;
 use vello_motion::mcp::run_mcp_stdio;
 use vello_motion::layout::compute_scene_layout_with_assets;
 use vello_motion::output::VideoEncoder;
 use vello_motion::scaffold::{ScaffoldConfig, scaffold_project};
+use vello_motion::shader_fx::{
+    ShaderLayerConfig, resolve_shader_source, transpile_glsl_to_wgsl,
+};
 use vello_motion::storyboard::{
     StoryboardConfig, apply_direction_to_film, generate_storyboard, load_direction_overrides,
     wrap_scene_as_film,
@@ -22,6 +27,7 @@ use vello_motion::storyboard::{
 use vello_motion::timeline::CompiledFilmTimeline;
 use vello_motion::{
     LoadedInput, RenderConfig, compile_ir_file_to_cowrie, load_input_ir, render_input,
+    render_shader_still_png,
 };
 
 #[derive(Parser, Debug)]
@@ -279,8 +285,115 @@ enum Commands {
         font_size: Option<f64>,
     },
 
+    /// Browse, inspect, validate (Naga 30 -> WGSL), preview (headless Vulkan RTX GPU), or bundle
+    /// GLSL ES 3.00 / Shadertoy / WGSL procedural shaders from the 1,001-study gallery or custom files.
+    Shader {
+        #[command(subcommand)]
+        command: ShaderCommands,
+    },
+
     /// Probe headless Vulkan GPU adapter without opening any window.
     Info,
+}
+
+#[derive(Subcommand, Debug)]
+enum ShaderCommands {
+    /// List or search the 1,001-study Shader Reference Library (`shaders/gallery/`).
+    List {
+        /// Optional collection slug filter (e.g. `mechanical`, `fluids`, `showcases`).
+        #[arg(long)]
+        collection: Option<String>,
+
+        /// Optional keyword search across titles, tags, collections, and uniforms.
+        #[arg(long)]
+        search: Option<String>,
+
+        /// Optional dialect filter (`glsl_study`, `shadertoy`, `wgsl`).
+        #[arg(long)]
+        dialect: Option<String>,
+
+        /// Max entries to return (default `50`).
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Inspect a gallery shader (`shader://<collection>/<slug>` or `<collection>/<slug>`) or local `.glsl`/`.wgsl` file.
+    Inspect {
+        /// Shader ID, `shader://` URI, or local `.glsl`/`.wgsl` path.
+        target: String,
+
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Compile and validate a GLSL ES 3.00 / Shadertoy / WGSL shader via Naga 30 (CPU-only, zero browser).
+    Validate {
+        /// Shader ID, `shader://` URI, or local `.glsl`/`.wgsl` path.
+        target: String,
+
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Render a single headless Vulkan GPU preview PNG of a shader with optional Vizvim film look & uniforms.
+    Preview {
+        /// Input shader file path, `shader://<collection>/<slug>`, or `<collection>/<slug>`.
+        #[arg(long = "in")]
+        input: String,
+
+        /// Output PNG path.
+        #[arg(long)]
+        out: PathBuf,
+
+        /// Playback time in seconds (default `1.2`).
+        #[arg(long, default_value_t = 1.2)]
+        time: f64,
+
+        /// Render width in pixels (default `640`).
+        #[arg(long, default_value_t = 640)]
+        width: u32,
+
+        /// Render height in pixels (default `480`).
+        #[arg(long, default_value_t = 480)]
+        height: u32,
+
+        /// Optional Vizvim / AgX Look preset (e.g. `kodak_500t`, `barry_lyndon`, `noir_35mm`).
+        #[arg(long)]
+        look: Option<String>,
+
+        /// Optional custom uniform overrides (`name=value`, repeatable, e.g. `--uniform uOpen=0.5`).
+        #[arg(long = "uniform")]
+        uniforms: Vec<String>,
+
+        /// Disable Shadertoy/WebGL2 bottom-left Y-flip.
+        #[arg(long)]
+        no_y_flip: bool,
+
+        /// Emit machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Bundle a custom GLSL shader referencing `shader-art-coding` library helpers into standalone GLSL.
+    Bundle {
+        /// Input custom `.glsl` sketch path.
+        #[arg(long = "in")]
+        input: PathBuf,
+
+        /// Output standalone bundled `.glsl` path.
+        #[arg(long)]
+        out: PathBuf,
+
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -304,6 +417,63 @@ fn parse_asset_arg(raw: &str) -> Result<(String, PathBuf)> {
         bail!("Invalid --asset '{raw}': both name and path must be non-empty");
     }
     Ok((name.trim().to_string(), PathBuf::from(path.trim())))
+}
+
+fn find_plugin_tool(script_name: &str) -> Result<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_dir) = std::env::var("VIDEO_CORTEX_PLUGIN_DIR") {
+        candidates.push(PathBuf::from(env_dir).join("tools").join(script_name));
+    }
+    candidates.push(PathBuf::from("/home/omen/video-cortex/plugin/tools").join(script_name));
+    candidates.push(PathBuf::from("plugin/tools").join(script_name));
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Could not locate plugin/tools/{script_name} (set VIDEO_CORTEX_PLUGIN_DIR)"
+        )
+    })
+}
+
+fn shader_config_from_target(target: &str) -> ShaderLayerConfig {
+    let t = target.trim();
+    let src = if t.starts_with("shader://")
+        || t.starts_with("asset://")
+        || Path::new(t).exists()
+        || t.ends_with(".glsl")
+        || t.ends_with(".frag")
+        || t.ends_with(".wgsl")
+    {
+        t.to_string()
+    } else {
+        format!("shader://{t}")
+    };
+    ShaderLayerConfig {
+        src,
+        ..ShaderLayerConfig::default()
+    }
+}
+
+fn parse_uniform_arg(raw: &str) -> Result<(String, f64)> {
+    let Some((k, v)) = raw.split_once('=') else {
+        bail!("Invalid --uniform '{raw}': expected `name=number`");
+    };
+    let key = k.trim();
+    if key.is_empty() {
+        bail!("Invalid --uniform '{raw}': uniform name is empty");
+    }
+    let val_str = v.trim();
+    let val = if val_str.eq_ignore_ascii_case("true") {
+        1.0
+    } else if val_str.eq_ignore_ascii_case("false") {
+        0.0
+    } else {
+        val_str
+            .parse::<f64>()
+            .map_err(|e| anyhow::anyhow!("Invalid numeric value in --uniform '{raw}': {e}"))?
+    };
+    if !val.is_finite() {
+        bail!("Non-finite value in --uniform '{raw}'");
+    }
+    Ok((key.to_string(), val))
 }
 
 fn main() -> Result<()> {
@@ -443,6 +613,10 @@ fn main() -> Result<()> {
                     {
                         let _ = validate_grade_and_lut(g, &asset_lib)?;
                     }
+                    if let Some(ref sh) = scene_ir.shader {
+                        let src = resolve_shader_source(sh, &asset_lib)?;
+                        let _ = transpile_glsl_to_wgsl(&src, sh.y_flip)?;
+                    }
                     let mut fonts = FontLibrary::new(scene_ir.fonts.clone());
                     let boxes = compute_scene_layout_with_assets(
                         &scene_ir,
@@ -492,6 +666,10 @@ fn main() -> Result<()> {
                             && let Some(ref g) = c.post_fx.grade
                         {
                             let _ = validate_grade_and_lut(g, &asset_lib)?;
+                        }
+                        if let Some(ref sh) = entry.scene.shader {
+                            let src = resolve_shader_source(sh, &asset_lib)?;
+                            let _ = transpile_glsl_to_wgsl(&src, sh.y_flip)?;
                         }
                         let mut fonts = FontLibrary::new(entry.scene.fonts.clone());
                         total_nodes += compute_scene_layout_with_assets(
@@ -756,6 +934,164 @@ fn main() -> Result<()> {
             println!("  style:   {} | chunks: {}", cfg.style.as_str(), injected);
             println!("  output:  {}", out.display());
         }
+        Commands::Shader { command } => match command {
+            ShaderCommands::List {
+                collection,
+                search,
+                dialect,
+                limit,
+                json,
+            } => {
+                let script = find_plugin_tool("shader_gallery.py")?;
+                let mut cmd = std::process::Command::new("python3");
+                cmd.arg(&script)
+                    .arg("search")
+                    .arg(search.as_deref().unwrap_or(""))
+                    .arg("--limit")
+                    .arg(limit.to_string());
+                if let Some(c) = &collection {
+                    cmd.arg("--collection").arg(c);
+                }
+                if let Some(d) = &dialect {
+                    cmd.arg("--dialect").arg(d);
+                }
+                if json {
+                    cmd.arg("--json");
+                }
+                let status = cmd.status()?;
+                if !status.success() {
+                    bail!("video-cortex shader list exited with status {:?}", status.code());
+                }
+            }
+            ShaderCommands::Inspect { target, json } => {
+                let cfg = shader_config_from_target(&target);
+                let assets = AssetLibrary::new(Default::default(), None, true);
+                let source = resolve_shader_source(&cfg, &assets)?;
+                let compiled = transpile_glsl_to_wgsl(&source, cfg.y_flip)?;
+                if json {
+                    let payload = serde_json::json!({
+                        "ok": true,
+                        "target": target,
+                        "resolved_src": cfg.src,
+                        "dialect": compiled.dialect,
+                        "uses_channels": compiled.uses_channels,
+                        "lines": source.lines().count(),
+                        "uniforms": compiled.uniforms,
+                        "wgsl_bytes": compiled.wgsl.len(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else {
+                    println!("video-cortex shader inspect OK");
+                    println!("  src:      {}", cfg.src);
+                    println!("  dialect:  {:?}", compiled.dialect);
+                    println!("  lines:    {} | wgsl: {} B | channels: {}", source.lines().count(), compiled.wgsl.len(), compiled.uses_channels);
+                    if compiled.uniforms.is_empty() {
+                        println!("  uniforms: (built-ins only)");
+                    } else {
+                        println!("  uniforms ({}):", compiled.uniforms.len());
+                        for u in &compiled.uniforms {
+                            println!("    - {:20} {:?} (slot={}, comp={}, default={})", u.name, u.ty, u.slot, u.component, u.default_val);
+                        }
+                    }
+                }
+            }
+            ShaderCommands::Validate { target, json } => {
+                let cfg = shader_config_from_target(&target);
+                let assets = AssetLibrary::new(Default::default(), None, true);
+                let source = resolve_shader_source(&cfg, &assets)?;
+                let compiled = transpile_glsl_to_wgsl(&source, cfg.y_flip)?;
+                if json {
+                    let payload = serde_json::json!({
+                        "ok": true,
+                        "target": target,
+                        "dialect": compiled.dialect,
+                        "uniforms": compiled.uniforms,
+                        "uses_channels": compiled.uses_channels,
+                        "wgsl_bytes": compiled.wgsl.len(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else {
+                    println!("video-cortex shader validate OK (Naga 30 -> WGSL)");
+                    println!(
+                        "  src: {} | dialect: {:?} | uniforms: {} | wgsl: {} B",
+                        cfg.src,
+                        compiled.dialect,
+                        compiled.uniforms.len(),
+                        compiled.wgsl.len()
+                    );
+                }
+            }
+            ShaderCommands::Preview {
+                input,
+                out,
+                time,
+                width,
+                height,
+                look,
+                uniforms,
+                no_y_flip,
+                json,
+            } => {
+                let mut cfg = shader_config_from_target(&input);
+                cfg.y_flip = !no_y_flip;
+                for raw in &uniforms {
+                    let (k, v) = parse_uniform_arg(raw)?;
+                    cfg.uniforms.insert(k, AnimValue::Constant(v));
+                }
+                let grade = look.as_ref().and_then(|l| {
+                    let t = l.trim();
+                    if t.is_empty() || t.eq_ignore_ascii_case("none") {
+                        None
+                    } else {
+                        Some(CinemaGradeConfig {
+                            look: Some(t.to_string()),
+                            ..CinemaGradeConfig::default()
+                        })
+                    }
+                });
+                let mut assets = AssetLibrary::new(Default::default(), None, true);
+                let report = render_shader_still_png(
+                    &cfg,
+                    width.clamp(64, 3840),
+                    height.clamp(64, 3840),
+                    time,
+                    grade.as_ref(),
+                    &mut assets,
+                    &out,
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!("video-cortex shader preview OK");
+                    println!("  gpu:     {} ({})", report.adapter_name, report.adapter_backend);
+                    println!(
+                        "  shader:  {} ({:?}, {}x{} @ t={:.2}s)",
+                        cfg.src, report.dialect, report.width, report.height, report.time_sec
+                    );
+                    println!(
+                        "  timing:  compile={:.1} ms | gpu_render={:.1} ms | total={:.1} ms",
+                        report.compile_ms, report.render_ms, report.total_ms
+                    );
+                    println!("  output:  {}", report.out_png.display());
+                }
+            }
+            ShaderCommands::Bundle { input, out, json } => {
+                let script = find_plugin_tool("shader_gallery.py")?;
+                let mut cmd = std::process::Command::new("python3");
+                cmd.arg(&script)
+                    .arg("bundle")
+                    .arg(&input)
+                    .arg("-o")
+                    .arg(&out);
+                if json {
+                    cmd.arg("--json");
+                }
+                let status = cmd.status()?;
+                if !status.success() {
+                    bail!("video-cortex shader bundle exited with status {:?}", status.code());
+                }
+            }
+        },
         Commands::Info => {
             let gpu = HeadlessGpu::new(256, 256, AaConfig::Area)?;
             println!("vello-motion headless GPU probe OK");
