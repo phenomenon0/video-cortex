@@ -812,7 +812,8 @@ pub enum NodeKind {
     Diagram(crate::diagram::DiagramGraphSpec),
     /// Standalone port-attached vector connector between two named layout nodes.
     Connector(crate::diagram::ConnectorSpec),
-    /// Raster archival photograph, cutout sprite, or Polaroid plate (`asset://`, `procedural://`, or path).
+    /// Raster archival photograph, video B-roll clip, cutout sprite, or Polaroid plate
+    /// (`asset://`, `procedural://`, `video://`, or path).
     Image {
         src: String,
         #[serde(default)]
@@ -842,6 +843,15 @@ pub enum NodeKind {
         /// Archival sepia grade amount `[0..1]`.
         #[serde(default = "default_zero")]
         sepia: AnimValue,
+        /// Optional start trim offset (seconds) when `src` is a video clip.
+        #[serde(default)]
+        video_start_sec: f64,
+        /// Playback speed multiplier when `src` is a video clip (default `1.0`).
+        #[serde(default = "default_one_f64")]
+        video_speed: f64,
+        /// Loop playback when scene time exceeds video clip duration (default `true`).
+        #[serde(default = "default_true")]
+        video_loop: bool,
     },
 }
 
@@ -857,6 +867,10 @@ pub enum ImageFit {
 
 fn default_half() -> AnimValue {
     AnimValue::Constant(0.5)
+}
+
+fn default_one_f64() -> f64 {
+    1.0
 }
 
 fn default_byte_radius() -> f64 {

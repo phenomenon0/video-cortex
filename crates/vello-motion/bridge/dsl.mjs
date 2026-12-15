@@ -137,6 +137,30 @@ export const FadeCurve = Object.freeze({
   linear: "linear",
 });
 
+export const CaptionStyle = Object.freeze({
+  editorialKaraoke: "editorial_karaoke",
+  minimalSubtitle: "minimal_subtitle",
+  cinemaLowerThird: "cinema_lower_third",
+});
+
+/**
+ * Build a normalized CaptionConfig (`style`, `max_words_per_chunk`, `font_size`,
+ * `bottom_margin_px`, `highlight_color`, `base_color`, `bg_pill`) for word-synced
+ * documentary captions.
+ */
+export function captionConfig(spec = {}) {
+  return {
+    style: CaptionStyle.editorialKaraoke,
+    max_words_per_chunk: 5,
+    font_size: 44,
+    bottom_margin_px: 120,
+    highlight_color: "#FFE24A",
+    base_color: "#F8FAFC",
+    bg_pill: true,
+    ...normalizeObject(spec),
+  };
+}
+
 /** Build a normalized CinemaGradeConfig object (accepts camelCase or snake_case keys). */
 export function cinemaGrade(spec = {}) {
   return normalizeObject(spec);
@@ -180,9 +204,79 @@ export function cinemaObject(type, spec = {}) {
   return normalizeObject({ type, ...spec });
 }
 
-/** Shorthand for a binary glTF 2.0 `.glb` 3D PBR prop with optional auto-fit & floor grounding. */
+/**
+ * Shorthand for a binary glTF 2.0 `.glb` 3D PBR prop with optional auto-fit,
+ * floor grounding, and node keyframe animation (`animClip`, `animSpeed`, `animLoop`).
+ */
 export function gltfMesh(src, spec = {}) {
-  return cinemaObject("gltf_mesh", { src, ...spec });
+  const {
+    animClip,
+    anim_clip,
+    animSpeed,
+    anim_speed,
+    animLoop,
+    anim_loop,
+    ...rest
+  } = spec;
+  const payload = { src, ...rest };
+  const clip = animClip ?? anim_clip;
+  if (clip !== undefined && clip !== null) {
+    payload.anim_clip = clip;
+  }
+  const speed = animSpeed ?? anim_speed;
+  if (speed !== undefined) {
+    payload.anim_speed = speed;
+  }
+  const loop = animLoop ?? anim_loop;
+  if (loop !== undefined) {
+    payload.anim_loop = Boolean(loop);
+  }
+  return cinemaObject("gltf_mesh", payload);
+}
+
+/**
+ * Build a 2D Video-Clip / B-Roll `image` node (`NodeKind::Image`) with
+ * `video_start_sec`, `video_speed`, and `video_loop` playback properties.
+ * Accepts either `videoClip(src, spec)` or `videoClip({ src, ... })`.
+ */
+export function videoClip(srcOrSpec, spec = {}) {
+  const raw =
+    typeof srcOrSpec === "string"
+      ? { src: srcOrSpec, ...spec }
+      : { ...(srcOrSpec ?? {}) };
+  const {
+    startSec,
+    start_sec,
+    videoStartSec,
+    video_start_sec,
+    speed,
+    videoSpeed,
+    video_speed,
+    loop,
+    videoLoop,
+    video_loop,
+    children: _children,
+    ...rest
+  } = raw;
+  const props = { ...rest };
+  const vStart = videoStartSec ?? video_start_sec ?? startSec ?? start_sec;
+  if (vStart !== undefined) {
+    props.video_start_sec = vStart;
+  }
+  const vSpeed = videoSpeed ?? video_speed ?? speed;
+  if (vSpeed !== undefined) {
+    props.video_speed = vSpeed;
+  }
+  const vLoop = videoLoop ?? video_loop ?? loop;
+  if (vLoop !== undefined) {
+    props.video_loop = Boolean(vLoop);
+  }
+  return h(Image, props);
+}
+
+/** Functional JSX component wrapper for `<VideoClip src="..." startSec={0} speed={1} loop />`. */
+export function VideoClip(props) {
+  return videoClip(props);
 }
 
 export const PortSide = Object.freeze({

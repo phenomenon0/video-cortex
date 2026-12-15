@@ -283,6 +283,10 @@
           </select>
           <button type="button" class="btn-primary" id="live-search-btn">Search Galleries</button>
         </div>
+        <label id="live-search-browser-wrap" style="display:none;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;user-select:none;width:fit-content;">
+          <input type="checkbox" id="live-search-browser" style="width:auto;margin:0;" />
+          <span>Include Web Browser (agents-browser)</span>
+        </label>
         <div id="live-search-results" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:12px;"></div>
       </section>
 
@@ -785,10 +789,11 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
     statusEl.textContent = "Searching galleries...";
     box.innerHTML = "";
     try {
+      const useBrowser = Boolean(document.getElementById("live-search-browser")?.checked);
       const res = await fetch("/api/moodboard/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, bucket, limit: 3 }),
+        body: JSON.stringify({ query: q, bucket, limit: 3, use_browser: useBrowser }),
       });
       const out = await res.json();
       if (!out.ok || !Array.isArray(out.results) || !out.results.length) {
@@ -843,6 +848,10 @@ window.__MOODBOARD_DATA__ = __MOODBOARD_JSON_PAYLOAD__;
       document.getElementById("save-studio-btn").style.display = "block";
       document.getElementById("export-btn").classList.remove("btn-primary");
       document.getElementById("live-search-panel").style.display = "block";
+      const brWrap = document.getElementById("live-search-browser-wrap");
+      if (brWrap && h.capabilities.includes("agents_browser_search")) {
+        brWrap.style.display = "inline-flex";
+      }
       try {
         const mr = await fetch("/moodboard/moodboard.json?t=" + Date.now());
         if (mr.ok) {

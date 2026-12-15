@@ -412,7 +412,8 @@ pub enum CinemaObjectKind {
         #[serde(default = "default_spark_seed")]
         seed: u64,
     },
-    /// Binary glTF 2.0 (`.glb`) 3D mesh (with embedded PBR textures & node hierarchy) loaded from `asset://` or disk.
+    /// Binary glTF 2.0 (`.glb`) 3D mesh (with embedded PBR textures, node hierarchy & keyframe animations)
+    /// loaded from `asset://` or disk.
     GltfMesh {
         src: String,
         /// Optional bounding-box max-extent normalization (world units) so arbitrary `.glb` scales fit predictably.
@@ -421,6 +422,15 @@ pub enum CinemaObjectKind {
         /// When true (with `auto_fit_size`), shifts Y so the model's bottom rests cleanly at local `y = 0`.
         #[serde(default)]
         ground_bottom: bool,
+        /// Optional glTF 2.0 animation clip index to evaluate (`None` = static rest pose).
+        #[serde(default)]
+        anim_clip: Option<usize>,
+        /// Playback speed multiplier for glTF 2.0 keyframe animations (default `1.0`).
+        #[serde(default = "default_one_f32")]
+        anim_speed: f32,
+        /// Whether glTF 2.0 keyframe animations loop past clip duration (default `true`).
+        #[serde(default = "default_true")]
+        anim_loop: bool,
     },
 }
 
@@ -739,6 +749,98 @@ impl Mat4 {
             self.0[0][2] * p[0] + self.0[1][2] * p[1] + self.0[2][2] * p[2] + self.0[3][2],
         ]
     }
+
+    /// Compute the exact inverse of this column-major 4x4 matrix via partial-pivoting Gauss-Jordan
+    /// elimination in `f64`, returning `None` if singular.
+    pub fn inverse(self) -> Option<Self> {
+        let mut aug = [[0.0_f64; 8]; 4];
+        for r in 0..4 {
+            for c in 0..4 {
+                aug[r][c] = self.0[c][r] as f64;
+            }
+            aug[r][4 + r] = 1.0;
+        }
+        for col in 0..4 {
+            let mut pivot_row = col;
+            let mut max_abs = aug[col][col].abs();
+            for (r, row) in aug.iter().enumerate().skip(col + 1) {
+                let v = row[col].abs();
+                if v > max_abs {
+                    max_abs = v;
+                    pivot_row = r;
+                }
+            }
+            if max_abs < 1e-12 || !max_abs.is_finite() {
+                return None;
+            }
+            if pivot_row != col {
+                aug.swap(col, pivot_row);
+            }
+            let pivot = aug[col][col];
+            for item in &mut aug[col] {
+                *item /= pivot;
+            }
+            for r in 0..4 {
+                if r == col {
+                    continue;
+                }
+                let factor = aug[r][col];
+                if factor.abs() > 0.0 {
+                    for c in 0..8 {
+                        aug[r][c] -= factor * aug[col][c];
+                    }
+                }
+            }
+        }
+        let mut out = [[0.0_f32; 4]; 4];
+        for c in 0..4 {
+            for r in 0..4 {
+                out[c][r] = aug[r][4 + c] as f32;
+            }
+        }
+        Some(Self(out))
+    }
+}
+
+/// Normalize a glTF quaternion `[x, y, z, w]`, falling back to identity `[0, 0, 0, 1]`.
+pub fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len > 1e-6 && len.is_finite() {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Shortest-path spherical linear interpolation (SLERP) between unit quaternions `[x, y, z, w]`.
+pub fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let qa = quat_normalize(a);
+    let mut qb = quat_normalize(b);
+    let mut dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if dot < 0.0 {
+        dot = -dot;
+        qb = [-qb[0], -qb[1], -qb[2], -qb[3]];
+    }
+    let u = t.clamp(0.0, 1.0);
+    if dot > 0.9995 {
+        return quat_normalize([
+            qa[0] + u * (qb[0] - qa[0]),
+            qa[1] + u * (qb[1] - qa[1]),
+            qa[2] + u * (qb[2] - qa[2]),
+            qa[3] + u * (qb[3] - qa[3]),
+        ]);
+    }
+    let theta_0 = dot.clamp(-1.0, 1.0).acos();
+    let sin_theta_0 = theta_0.sin();
+    let theta = theta_0 * u;
+    let s0 = (theta_0 - theta).sin() / sin_theta_0;
+    let s1 = theta.sin() / sin_theta_0;
+    quat_normalize([
+        s0 * qa[0] + s1 * qb[0],
+        s0 * qa[1] + s1 * qb[1],
+        s0 * qa[2] + s1 * qb[2],
+        s0 * qa[3] + s1 * qb[3],
+    ])
 }
 
 /// Evaluated per-frame camera state with deterministic handheld micro-shake.
@@ -1300,7 +1402,76 @@ pub fn build_sparks_mesh(
 // Zero-Extra-Dependency Binary glTF 2.0 (`.glb`) PBR Scene & Mesh Loader
 // ---------------------------------------------------------------------------
 
-/// One rendered primitive inside a parsed `.glb` scene, with its baked node transform & PBR material.
+/// Single node in a glTF 2.0 scene graph preserving rest TRS/matrix and parent-child hierarchy.
+#[derive(Debug, Clone)]
+pub struct GlbNode {
+    pub name: Option<String>,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    pub mesh: Option<usize>,
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub raw_matrix: Option<Mat4>,
+    pub rest_world: Mat4,
+}
+
+impl GlbNode {
+    /// Compute this node's rest-pose local transform matrix.
+    pub fn local_rest_matrix(&self) -> Mat4 {
+        if let Some(m) = self.raw_matrix {
+            m
+        } else {
+            Mat4::translate(self.translation)
+                .mul(Mat4::from_quat(self.rotation))
+                .mul(Mat4::scale(self.scale))
+        }
+    }
+}
+
+/// glTF 2.0 animation sampler interpolation mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlbInterpolation {
+    Linear,
+    Step,
+    CubicSpline,
+}
+
+/// glTF 2.0 animation channel target TRS property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlbAnimPath {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+/// Typed keyframe output samples for a glTF 2.0 animation channel.
+#[derive(Debug, Clone)]
+pub enum GlbAnimOutput {
+    Vec3(Vec<[f32; 3]>),
+    Quat(Vec<[f32; 4]>),
+}
+
+/// Single glTF 2.0 animation channel targeting one node's translation, rotation, or scale.
+#[derive(Debug, Clone)]
+pub struct GlbAnimChannel {
+    pub target_node: usize,
+    pub path: GlbAnimPath,
+    pub interpolation: GlbInterpolation,
+    pub times: Vec<f32>,
+    pub values: GlbAnimOutput,
+}
+
+/// Parsed glTF 2.0 keyframe animation clip (`animations[i]`).
+#[derive(Debug, Clone)]
+pub struct GlbAnimation {
+    pub name: Option<String>,
+    pub duration_sec: f32,
+    pub channels: Vec<GlbAnimChannel>,
+}
+
+/// One rendered primitive inside a parsed `.glb` scene, with its baked rest-pose mesh,
+/// originating node reference, rest-pose transform, and PBR material.
 #[derive(Debug, Clone)]
 pub struct GlbPrimitive {
     pub mesh: MeshData,
@@ -1312,9 +1483,16 @@ pub struct GlbPrimitive {
     pub normal_image_idx: Option<usize>,
     pub mr_image_idx: Option<usize>,
     pub normal_scale: f32,
+    /// Originating glTF `nodes[]` index (if the primitive was instanced via a scene graph node).
+    pub node_index: Option<usize>,
+    /// Rest-pose world transform baked into `mesh.vertices`.
+    pub rest_world: Mat4,
+    /// Inverse of `rest_world` for zero-upload per-frame delta transforms (`animated_world * rest_world_inv`).
+    pub rest_world_inv: Mat4,
 }
 
-/// Full binary glTF 2.0 (`.glb`) scene including multi-primitive PBR materials, embedded images, and AABB.
+/// Full binary glTF 2.0 (`.glb`) scene including multi-primitive PBR materials, embedded images,
+/// scene graph hierarchy, keyframe animations, and rest-pose AABB.
 #[derive(Debug, Clone)]
 pub struct GlbScene {
     pub primitives: Vec<GlbPrimitive>,
@@ -1322,6 +1500,141 @@ pub struct GlbScene {
     pub images: Vec<Vec<u8>>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+    /// Parsed glTF 2.0 `nodes[]` hierarchy with rest transforms.
+    pub nodes: Vec<GlbNode>,
+    /// Parsed glTF 2.0 `animations[]` keyframe clips.
+    pub animations: Vec<GlbAnimation>,
+}
+
+fn resolve_node_world(
+    idx: usize,
+    nodes: &[GlbNode],
+    locals: &[Mat4],
+    memo: &mut [Option<Mat4>],
+    depth: usize,
+) -> Mat4 {
+    if let Some(m) = memo[idx] {
+        return m;
+    }
+    if depth > 64 {
+        return locals[idx];
+    }
+    let world = match nodes[idx].parent {
+        Some(p) if p < nodes.len() && p != idx => {
+            let pm = resolve_node_world(p, nodes, locals, memo, depth + 1);
+            pm.mul(locals[idx])
+        }
+        _ => locals[idx],
+    };
+    memo[idx] = Some(world);
+    world
+}
+
+fn sample_vec3_channel(times: &[f32], vals: &[[f32; 3]], interp: GlbInterpolation, t: f32) -> [f32; 3] {
+    if times.is_empty() || vals.is_empty() {
+        return [0.0, 0.0, 0.0];
+    }
+    let n = times.len();
+    if interp == GlbInterpolation::CubicSpline && vals.len() >= n * 3 {
+        if n == 1 || t <= times[0] {
+            return vals[1];
+        }
+        if t >= times[n - 1] {
+            return vals[(n - 1) * 3 + 1];
+        }
+        let idx = times.partition_point(|&tk| tk <= t).saturating_sub(1).min(n - 2);
+        let dt = (times[idx + 1] - times[idx]).max(1e-6);
+        let u = ((t - times[idx]) / dt).clamp(0.0, 1.0);
+        let u2 = u * u;
+        let u3 = u2 * u;
+        let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+        let h10 = (u3 - 2.0 * u2 + u) * dt;
+        let h01 = -2.0 * u3 + 3.0 * u2;
+        let h11 = (u3 - u2) * dt;
+        let v0 = vals[idx * 3 + 1];
+        let b0 = vals[idx * 3 + 2];
+        let a1 = vals[(idx + 1) * 3];
+        let v1 = vals[(idx + 1) * 3 + 1];
+        return [
+            h00 * v0[0] + h10 * b0[0] + h01 * v1[0] + h11 * a1[0],
+            h00 * v0[1] + h10 * b0[1] + h01 * v1[1] + h11 * a1[1],
+            h00 * v0[2] + h10 * b0[2] + h01 * v1[2] + h11 * a1[2],
+        ];
+    }
+    let max_idx = vals.len().min(n) - 1;
+    if max_idx == 0 || t <= times[0] {
+        return vals[0];
+    }
+    if t >= times[max_idx] {
+        return vals[max_idx];
+    }
+    let idx = times[..=max_idx]
+        .partition_point(|&tk| tk <= t)
+        .saturating_sub(1)
+        .min(max_idx - 1);
+    if interp == GlbInterpolation::Step {
+        return vals[idx];
+    }
+    let dt = (times[idx + 1] - times[idx]).max(1e-6);
+    let u = ((t - times[idx]) / dt).clamp(0.0, 1.0);
+    let a = vals[idx];
+    let b = vals[idx + 1];
+    [
+        a[0] + (b[0] - a[0]) * u,
+        a[1] + (b[1] - a[1]) * u,
+        a[2] + (b[2] - a[2]) * u,
+    ]
+}
+
+fn sample_quat_channel(times: &[f32], vals: &[[f32; 4]], interp: GlbInterpolation, t: f32) -> [f32; 4] {
+    if times.is_empty() || vals.is_empty() {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let n = times.len();
+    if interp == GlbInterpolation::CubicSpline && vals.len() >= n * 3 {
+        if n == 1 || t <= times[0] {
+            return quat_normalize(vals[1]);
+        }
+        if t >= times[n - 1] {
+            return quat_normalize(vals[(n - 1) * 3 + 1]);
+        }
+        let idx = times.partition_point(|&tk| tk <= t).saturating_sub(1).min(n - 2);
+        let dt = (times[idx + 1] - times[idx]).max(1e-6);
+        let u = ((t - times[idx]) / dt).clamp(0.0, 1.0);
+        let u2 = u * u;
+        let u3 = u2 * u;
+        let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+        let h10 = (u3 - 2.0 * u2 + u) * dt;
+        let h01 = -2.0 * u3 + 3.0 * u2;
+        let h11 = (u3 - u2) * dt;
+        let v0 = vals[idx * 3 + 1];
+        let b0 = vals[idx * 3 + 2];
+        let a1 = vals[(idx + 1) * 3];
+        let v1 = vals[(idx + 1) * 3 + 1];
+        return quat_normalize([
+            h00 * v0[0] + h10 * b0[0] + h01 * v1[0] + h11 * a1[0],
+            h00 * v0[1] + h10 * b0[1] + h01 * v1[1] + h11 * a1[1],
+            h00 * v0[2] + h10 * b0[2] + h01 * v1[2] + h11 * a1[2],
+            h00 * v0[3] + h10 * b0[3] + h01 * v1[3] + h11 * a1[3],
+        ]);
+    }
+    let max_idx = vals.len().min(n) - 1;
+    if max_idx == 0 || t <= times[0] {
+        return quat_normalize(vals[0]);
+    }
+    if t >= times[max_idx] {
+        return quat_normalize(vals[max_idx]);
+    }
+    let idx = times[..=max_idx]
+        .partition_point(|&tk| tk <= t)
+        .saturating_sub(1)
+        .min(max_idx - 1);
+    if interp == GlbInterpolation::Step {
+        return quat_normalize(vals[idx]);
+    }
+    let dt = (times[idx + 1] - times[idx]).max(1e-6);
+    let u = ((t - times[idx]) / dt).clamp(0.0, 1.0);
+    quat_slerp(vals[idx], vals[idx + 1], u)
 }
 
 impl GlbScene {
@@ -1342,20 +1655,147 @@ impl GlbScene {
         let cz = 0.5 * (self.bounds_min[2] + self.bounds_max[2]);
         Mat4::scale([s, s, s]).mul(Mat4::translate([-cx, -cy, -cz]))
     }
-}
 
-fn gltf_node_local_matrix(node: &serde_json::Value) -> Mat4 {
-    if let Some(arr) = node.get("matrix").and_then(|v| v.as_array())
-        && arr.len() == 16
-    {
-        let mut m = [[0.0_f32; 4]; 4];
-        for c in 0..4 {
-            for r in 0..4 {
-                m[c][r] = arr[c * 4 + r].as_f64().unwrap_or(0.0) as f32;
+    /// Returns true if the parsed `.glb` contains at least one animation clip.
+    pub fn has_animations(&self) -> bool {
+        !self.animations.is_empty()
+    }
+
+    /// Duration in seconds of animation clip `clip_idx` (or `0.0` if out of range).
+    pub fn animation_duration(&self, clip_idx: usize) -> f32 {
+        self.animations
+            .get(clip_idx)
+            .map(|a| a.duration_sec)
+            .unwrap_or(0.0)
+    }
+
+    /// Evaluate the full hierarchical animated world transform matrix for every node in `self.nodes`
+    /// at timestamp `t_sec` for animation clip `clip_idx`.
+    ///
+    /// When `clip_idx` is out of range or has no channels, returns every node's rest-pose world matrix.
+    pub fn eval_animated_node_matrices(
+        &self,
+        clip_idx: usize,
+        t_sec: f32,
+        loop_anim: bool,
+    ) -> Vec<Mat4> {
+        if self.nodes.is_empty() {
+            return Vec::new();
+        }
+        let Some(clip) = self.animations.get(clip_idx) else {
+            return self.nodes.iter().map(|n| n.rest_world).collect();
+        };
+        if clip.channels.is_empty() {
+            return self.nodes.iter().map(|n| n.rest_world).collect();
+        }
+
+        let sample_t = if clip.duration_sec <= 1e-6 {
+            0.0
+        } else if loop_anim {
+            t_sec.rem_euclid(clip.duration_sec)
+        } else {
+            t_sec.clamp(0.0, clip.duration_sec)
+        };
+
+        let n = self.nodes.len();
+        let mut trans: Vec<[f32; 3]> = self.nodes.iter().map(|nd| nd.translation).collect();
+        let mut rot: Vec<[f32; 4]> = self.nodes.iter().map(|nd| nd.rotation).collect();
+        let mut scale: Vec<[f32; 3]> = self.nodes.iter().map(|nd| nd.scale).collect();
+        let mut touched = vec![false; n];
+
+        for ch in &clip.channels {
+            if ch.target_node >= n || ch.times.is_empty() {
+                continue;
+            }
+            match (ch.path, &ch.values) {
+                (GlbAnimPath::Translation, GlbAnimOutput::Vec3(vals)) => {
+                    trans[ch.target_node] = sample_vec3_channel(&ch.times, vals, ch.interpolation, sample_t);
+                    touched[ch.target_node] = true;
+                }
+                (GlbAnimPath::Scale, GlbAnimOutput::Vec3(vals)) => {
+                    scale[ch.target_node] = sample_vec3_channel(&ch.times, vals, ch.interpolation, sample_t);
+                    touched[ch.target_node] = true;
+                }
+                (GlbAnimPath::Rotation, GlbAnimOutput::Quat(vals)) => {
+                    rot[ch.target_node] = sample_quat_channel(&ch.times, vals, ch.interpolation, sample_t);
+                    touched[ch.target_node] = true;
+                }
+                _ => {}
             }
         }
-        return Mat4(m);
+
+        let locals: Vec<Mat4> = (0..n)
+            .map(|i| {
+                if !touched[i]
+                    && let Some(raw) = self.nodes[i].raw_matrix
+                {
+                    raw
+                } else {
+                    Mat4::translate(trans[i])
+                        .mul(Mat4::from_quat(rot[i]))
+                        .mul(Mat4::scale(scale[i]))
+                }
+            })
+            .collect();
+
+        let mut memo: Vec<Option<Mat4>> = vec![None; n];
+        for i in 0..n {
+            resolve_node_world(i, &self.nodes, &locals, &mut memo, 0);
+        }
+        memo.into_iter().map(|m| m.unwrap_or(Mat4::IDENTITY)).collect()
     }
+
+    /// Compute the delta matrix `animated_world * inv(rest_world)` for primitive `prim_idx`
+    /// from pre-evaluated node world matrices (`eval_animated_node_matrices`), keeping static
+    /// rest-pose GPU VBOs untouched with zero per-frame vertex re-uploads.
+    pub fn primitive_delta_from_node_matrices(&self, prim_idx: usize, node_worlds: &[Mat4]) -> Mat4 {
+        let Some(prim) = self.primitives.get(prim_idx) else {
+            return Mat4::IDENTITY;
+        };
+        let Some(ni) = prim.node_index else {
+            return Mat4::IDENTITY;
+        };
+        let Some(&anim_world) = node_worlds.get(ni) else {
+            return Mat4::IDENTITY;
+        };
+        anim_world.mul(prim.rest_world_inv)
+    }
+
+    /// Compute the delta transform matrix `animated_world * inv(rest_world)` for primitive `prim_idx`
+    /// at time `t_sec` in animation clip `clip_idx`, so GPU callers can simply multiply
+    /// `m_world.mul(delta)` while keeping static cached VBOs 100% untouched.
+    pub fn eval_primitive_delta_matrix(
+        &self,
+        prim_idx: usize,
+        clip_idx: usize,
+        t_sec: f32,
+        loop_anim: bool,
+    ) -> Mat4 {
+        let Some(prim) = self.primitives.get(prim_idx) else {
+            return Mat4::IDENTITY;
+        };
+        if prim.node_index.is_none() || clip_idx >= self.animations.len() {
+            return Mat4::IDENTITY;
+        }
+        let worlds = self.eval_animated_node_matrices(clip_idx, t_sec, loop_anim);
+        self.primitive_delta_from_node_matrices(prim_idx, &worlds)
+    }
+}
+
+fn parse_glb_node_trs(node: &serde_json::Value) -> ([f32; 3], [f32; 4], [f32; 3], Option<Mat4>) {
+    let raw_matrix = node
+        .get("matrix")
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() == 16)
+        .map(|arr| {
+            let mut m = [[0.0_f32; 4]; 4];
+            for c in 0..4 {
+                for r in 0..4 {
+                    m[c][r] = arr[c * 4 + r].as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+            Mat4(m)
+        });
     let t = node
         .get("translation")
         .and_then(|v| v.as_array())
@@ -1367,18 +1807,22 @@ fn gltf_node_local_matrix(node: &serde_json::Value) -> Mat4 {
                 a[2].as_f64().unwrap_or(0.0) as f32,
             ]
         })
-        .unwrap_or([0.0, 0.0, 0.0]);
+        .unwrap_or_else(|| {
+            raw_matrix
+                .map(|m| [m.0[3][0], m.0[3][1], m.0[3][2]])
+                .unwrap_or([0.0, 0.0, 0.0])
+        });
     let r = node
         .get("rotation")
         .and_then(|v| v.as_array())
         .filter(|a| a.len() == 4)
         .map(|a| {
-            [
+            quat_normalize([
                 a[0].as_f64().unwrap_or(0.0) as f32,
                 a[1].as_f64().unwrap_or(0.0) as f32,
                 a[2].as_f64().unwrap_or(0.0) as f32,
                 a[3].as_f64().unwrap_or(1.0) as f32,
-            ]
+            ])
         })
         .unwrap_or([0.0, 0.0, 0.0, 1.0]);
     let s = node
@@ -1393,7 +1837,7 @@ fn gltf_node_local_matrix(node: &serde_json::Value) -> Mat4 {
             ]
         })
         .unwrap_or([1.0, 1.0, 1.0]);
-    Mat4::translate(t).mul(Mat4::from_quat(r)).mul(Mat4::scale(s))
+    (t, r, s, raw_matrix)
 }
 
 /// Parse a binary glTF 2.0 (`.glb`) file into a full multi-primitive PBR [`GlbScene`]
@@ -1481,14 +1925,59 @@ pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
         }
     };
 
-    // Collect (mesh_index, world_matrix) pairs by traversing glTF scene graph; fallback to raw meshes[]
-    let mut mesh_instances: Vec<(usize, Mat4)> = Vec::new();
-    if let Some(nodes) = doc.get("nodes").and_then(|v| v.as_array()) {
+    // Parse glTF 2.0 node hierarchy (`nodes[]`) and compute rest-pose world matrices.
+    let mut glb_nodes: Vec<GlbNode> = Vec::new();
+    let mut mesh_instances: Vec<(Option<usize>, usize, Mat4)> = Vec::new();
+    if let Some(nodes_json) = doc.get("nodes").and_then(|v| v.as_array()) {
+        let node_count = nodes_json.len();
+        glb_nodes.reserve(node_count);
+        for node in nodes_json {
+            let (translation, rotation, scale, raw_matrix) = parse_glb_node_trs(node);
+            let name = node.get("name").and_then(|v| v.as_str()).map(String::from);
+            let mesh = node.get("mesh").and_then(|v| v.as_u64()).map(|m| m as usize);
+            let children = node
+                .get("children")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| c.as_u64().map(|ci| ci as usize))
+                        .filter(|&ci| ci < node_count)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            glb_nodes.push(GlbNode {
+                name,
+                parent: None,
+                children,
+                mesh,
+                translation,
+                rotation,
+                scale,
+                raw_matrix,
+                rest_world: Mat4::IDENTITY,
+            });
+        }
+        for ni in 0..node_count {
+            let kids = glb_nodes[ni].children.clone();
+            for ci in kids {
+                if ci < node_count && ci != ni {
+                    glb_nodes[ci].parent = Some(ni);
+                }
+            }
+        }
+        let rest_locals: Vec<Mat4> = glb_nodes.iter().map(|n| n.local_rest_matrix()).collect();
+        let mut memo: Vec<Option<Mat4>> = vec![None; node_count];
+        for ni in 0..node_count {
+            resolve_node_world(ni, &glb_nodes, &rest_locals, &mut memo, 0);
+        }
+        for (ni, m) in memo.into_iter().enumerate() {
+            glb_nodes[ni].rest_world = m.unwrap_or(Mat4::IDENTITY);
+        }
+
         fn walk_node(
             node_idx: usize,
-            parent_m: Mat4,
-            nodes: &[serde_json::Value],
-            out: &mut Vec<(usize, Mat4)>,
+            nodes: &[GlbNode],
+            out: &mut Vec<(Option<usize>, usize, Mat4)>,
             depth: usize,
         ) {
             if depth > 64 {
@@ -1497,16 +1986,11 @@ pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
             let Some(node) = nodes.get(node_idx) else {
                 return;
             };
-            let world = parent_m.mul(gltf_node_local_matrix(node));
-            if let Some(mi) = node.get("mesh").and_then(|v| v.as_u64()) {
-                out.push((mi as usize, world));
+            if let Some(mi) = node.mesh {
+                out.push((Some(node_idx), mi, node.rest_world));
             }
-            if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
-                for ch in children {
-                    if let Some(ci) = ch.as_u64() {
-                        walk_node(ci as usize, world, nodes, out, depth + 1);
-                    }
-                }
+            for &ci in &node.children {
+                walk_node(ci, nodes, out, depth + 1);
             }
         }
 
@@ -1520,14 +2004,21 @@ pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
         {
             for rn in root_nodes {
                 if let Some(ni) = rn.as_u64() {
-                    walk_node(ni as usize, Mat4::IDENTITY, nodes, &mut mesh_instances, 0);
+                    walk_node(ni as usize, &glb_nodes, &mut mesh_instances, 0);
+                }
+            }
+        }
+        if mesh_instances.is_empty() {
+            for (ni, nd) in glb_nodes.iter().enumerate() {
+                if let Some(mi) = nd.mesh {
+                    mesh_instances.push((Some(ni), mi, nd.rest_world));
                 }
             }
         }
     }
     if mesh_instances.is_empty() {
         for mi in 0..meshes.len() {
-            mesh_instances.push((mi, Mat4::IDENTITY));
+            mesh_instances.push((None, mi, Mat4::IDENTITY));
         }
     }
 
@@ -1573,7 +2064,8 @@ pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
 
-    for (mesh_idx, world_m) in mesh_instances {
+    for (node_index, mesh_idx, world_m) in mesh_instances {
+        let rest_world_inv = world_m.inverse().unwrap_or(Mat4::IDENTITY);
         let Some(mesh) = meshes.get(mesh_idx) else {
             continue;
         };
@@ -1778,6 +2270,9 @@ pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
                 normal_image_idx,
                 mr_image_idx,
                 normal_scale,
+                node_index,
+                rest_world: world_m,
+                rest_world_inv,
             });
         }
     }
@@ -1786,11 +2281,199 @@ pub fn parse_glb_scene(bytes: &[u8]) -> Result<GlbScene> {
         bail!("GLB contained no valid mesh geometry");
     }
 
+    // Parse glTF 2.0 keyframe animations (`animations[]`)
+    let mut animations: Vec<GlbAnimation> = Vec::new();
+    if let Some(anims_json) = doc.get("animations").and_then(|v| v.as_array()) {
+        let read_comp_f32 = |raw: &[u8], off: usize, comp_type: u64| -> Option<f32> {
+            match comp_type {
+                5126 => {
+                    let b: [u8; 4] = raw.get(off..off + 4)?.try_into().ok()?;
+                    Some(f32::from_le_bytes(b))
+                }
+                5120 => Some(((*raw.get(off)? as i8) as f32 / 127.0).max(-1.0)),
+                5121 => Some((*raw.get(off)?) as f32 / 255.0),
+                5122 => {
+                    let b: [u8; 2] = raw.get(off..off + 2)?.try_into().ok()?;
+                    Some((i16::from_le_bytes(b) as f32 / 32767.0).max(-1.0))
+                }
+                5123 => {
+                    let b: [u8; 2] = raw.get(off..off + 2)?.try_into().ok()?;
+                    Some(u16::from_le_bytes(b) as f32 / 65535.0)
+                }
+                _ => None,
+            }
+        };
+        let comp_bytes = |comp_type: u64| -> Option<usize> {
+            match comp_type {
+                5120 | 5121 => Some(1),
+                5122 | 5123 => Some(2),
+                5126 => Some(4),
+                _ => None,
+            }
+        };
+
+        for anim in anims_json {
+            let name = anim.get("name").and_then(|v| v.as_str()).map(String::from);
+            let samplers = anim.get("samplers").and_then(|v| v.as_array());
+            let channels_json = anim.get("channels").and_then(|v| v.as_array());
+            let mut channels = Vec::new();
+            let mut duration_sec = 0.0_f32;
+
+            if let (Some(samplers), Some(channels_json)) = (samplers, channels_json) {
+                for ch in channels_json {
+                    let Some(sampler_idx) = ch.get("sampler").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    let Some(sampler) = samplers.get(sampler_idx as usize) else {
+                        continue;
+                    };
+                    let Some(target) = ch.get("target") else {
+                        continue;
+                    };
+                    let Some(target_node) = target.get("node").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    let target_node = target_node as usize;
+                    if target_node >= glb_nodes.len() {
+                        continue;
+                    }
+                    let path = match target.get("path").and_then(|v| v.as_str()) {
+                        Some("translation") => GlbAnimPath::Translation,
+                        Some("rotation") => GlbAnimPath::Rotation,
+                        Some("scale") => GlbAnimPath::Scale,
+                        _ => continue,
+                    };
+                    let interpolation = match sampler.get("interpolation").and_then(|v| v.as_str()) {
+                        Some("STEP") => GlbInterpolation::Step,
+                        Some("CUBICSPLINE") => GlbInterpolation::CubicSpline,
+                        _ => GlbInterpolation::Linear,
+                    };
+                    let Some(in_idx) = sampler.get("input").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    let Some(out_idx) = sampler.get("output").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    let Ok((in_raw, in_count, in_stride_raw, in_ct)) =
+                        read_accessor_slice(in_idx as usize)
+                    else {
+                        continue;
+                    };
+                    if in_ct != 5126 || in_count == 0 {
+                        continue;
+                    }
+                    let in_stride = in_stride_raw.max(4);
+                    let mut times = Vec::with_capacity(in_count);
+                    let mut ok_times = true;
+                    for k in 0..in_count {
+                        let off = k * in_stride;
+                        if let Some(ts) = read_comp_f32(in_raw, off, 5126) {
+                            times.push(ts);
+                        } else {
+                            ok_times = false;
+                            break;
+                        }
+                    }
+                    if !ok_times || times.is_empty() {
+                        continue;
+                    }
+
+                    let Ok((out_raw, out_count, out_stride_raw, out_ct)) =
+                        read_accessor_slice(out_idx as usize)
+                    else {
+                        continue;
+                    };
+                    let Some(cb) = comp_bytes(out_ct) else {
+                        continue;
+                    };
+                    let min_needed = if interpolation == GlbInterpolation::CubicSpline {
+                        in_count * 3
+                    } else {
+                        in_count
+                    };
+                    if out_count < min_needed {
+                        continue;
+                    }
+
+                    let values = match path {
+                        GlbAnimPath::Translation | GlbAnimPath::Scale => {
+                            if out_ct != 5126 {
+                                continue;
+                            }
+                            let stride = out_stride_raw.max(cb * 3);
+                            let mut v = Vec::with_capacity(out_count);
+                            let mut ok = true;
+                            for k in 0..out_count {
+                                let base = k * stride;
+                                let (Some(x), Some(y), Some(z)) = (
+                                    read_comp_f32(out_raw, base, out_ct),
+                                    read_comp_f32(out_raw, base + cb, out_ct),
+                                    read_comp_f32(out_raw, base + cb * 2, out_ct),
+                                ) else {
+                                    ok = false;
+                                    break;
+                                };
+                                v.push([x, y, z]);
+                            }
+                            if !ok {
+                                continue;
+                            }
+                            GlbAnimOutput::Vec3(v)
+                        }
+                        GlbAnimPath::Rotation => {
+                            let stride = out_stride_raw.max(cb * 4);
+                            let mut q = Vec::with_capacity(out_count);
+                            let mut ok = true;
+                            for k in 0..out_count {
+                                let base = k * stride;
+                                let (Some(x), Some(y), Some(z), Some(w)) = (
+                                    read_comp_f32(out_raw, base, out_ct),
+                                    read_comp_f32(out_raw, base + cb, out_ct),
+                                    read_comp_f32(out_raw, base + cb * 2, out_ct),
+                                    read_comp_f32(out_raw, base + cb * 3, out_ct),
+                                ) else {
+                                    ok = false;
+                                    break;
+                                };
+                                q.push([x, y, z, w]);
+                            }
+                            if !ok {
+                                continue;
+                            }
+                            GlbAnimOutput::Quat(q)
+                        }
+                    };
+
+                    if let Some(&last_t) = times.last()
+                        && last_t > duration_sec
+                    {
+                        duration_sec = last_t;
+                    }
+                    channels.push(GlbAnimChannel {
+                        target_node,
+                        path,
+                        interpolation,
+                        times,
+                        values,
+                    });
+                }
+            }
+
+            animations.push(GlbAnimation {
+                name,
+                duration_sec,
+                channels,
+            });
+        }
+    }
+
     Ok(GlbScene {
         primitives,
         images: embedded_images,
         bounds_min: bmin,
         bounds_max: bmax,
+        nodes: glb_nodes,
+        animations,
     })
 }
 
@@ -1808,4 +2491,307 @@ pub fn parse_glb_mesh(bytes: &[u8]) -> Result<MeshData> {
         vertices: all_verts,
         indices: all_indices,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+        (a - b).abs() <= eps
+    }
+
+    fn approx_vec3(a: [f32; 3], b: [f32; 3], eps: f32) -> bool {
+        approx_eq(a[0], b[0], eps) && approx_eq(a[1], b[1], eps) && approx_eq(a[2], b[2], eps)
+    }
+
+    fn pack_glb(json_str: &str, bin_in: &[u8]) -> Vec<u8> {
+        let mut json_bytes = json_str.as_bytes().to_vec();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let mut bin = bin_in.to_vec();
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let total_len = (12 + 8 + json_bytes.len() + 8 + bin.len()) as u32;
+        let mut glb = Vec::with_capacity(total_len as usize);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&total_len.to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn mat4_inverse_roundtrip_on_trs_composition() {
+        let parent = Mat4::trs([1.5, -2.25, 3.0], [25.0, -40.0, 15.0], [1.2, 0.8, 1.5]);
+        let child = Mat4::trs([-0.75, 1.1, 0.5], [-10.0, 65.0, 5.0], [0.5, 2.0, 0.75]);
+        let m = parent.mul(child);
+        let inv = m.inverse().expect("non-singular TRS matrix must invert");
+        let id = m.mul(inv);
+        for c in 0..4 {
+            for r in 0..4 {
+                let expected = if c == r { 1.0 } else { 0.0 };
+                assert!(
+                    approx_eq(id.0[c][r], expected, 1e-5),
+                    "id[{c}][{r}] = {}, expected {expected}",
+                    id.0[c][r]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn glb_node_keyframe_animation_evaluates_translation_slerp_hierarchy_and_loop() {
+        // Build a spec-compliant binary .glb with:
+        //   node 0 (parent): rest translation [1, 0, 0], animated translation [1, 0, 0] -> [3, 0, 0] over [0.0, 2.0]s
+        //   node 1 (child of 0, has triangle mesh): rest translation [0, 1, 0],
+        //     animated rotation around +Z from 0 deg -> 90 deg over [0.0, 2.0]s (LINEAR SLERP)
+        // Triangle vertex 1 is local [1, 0, 0] -> rest world [1 + 0 + 1, 0 + 1 + 0, 0] = [2, 1, 0].
+        let mut bin = Vec::new();
+        // bv 0: 3 vertex positions (36 bytes)
+        let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        for p in positions {
+            for v in p {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        // bv 1: 3 u16 indices (6 bytes) + 2 bytes pad -> offset 36, len 6
+        let indices: [u16; 3] = [0, 1, 2];
+        for idx in indices {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        bin.extend_from_slice(&[0u8; 2]); // align to 44
+
+        // bv 2: keyframe times [0.0, 2.0] (8 bytes) at offset 44
+        let times_off = bin.len();
+        for t in [0.0_f32, 2.0_f32] {
+            bin.extend_from_slice(&t.to_le_bytes());
+        }
+        // bv 3: parent translation keyframes [1,0,0] -> [3,0,0] (24 bytes) at offset 52
+        let trans_off = bin.len();
+        for tr in [[1.0_f32, 0.0, 0.0], [3.0, 0.0, 0.0]] {
+            for v in tr {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        // bv 4: child rotation quaternion keyframes: 0 deg -> +90 deg about +Z (32 bytes) at offset 76
+        let rot_off = bin.len();
+        let q0 = [0.0_f32, 0.0, 0.0, 1.0];
+        let q1 = [0.0_f32, 0.0, FRAC_PI_4.sin(), FRAC_PI_4.cos()]; // 90 deg = 2 * 45 deg
+        for q in [q0, q1] {
+            for v in q {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+
+        let json = format!(
+            r#"{{
+                "asset": {{"version": "2.0"}},
+                "scene": 0,
+                "scenes": [{{"nodes": [0]}}],
+                "nodes": [
+                    {{"name": "parent_arm", "translation": [1.0, 0.0, 0.0], "children": [1]}},
+                    {{"name": "child_blade", "translation": [0.0, 1.0, 0.0], "mesh": 0}}
+                ],
+                "buffers": [{{"byteLength": {}}}],
+                "bufferViews": [
+                    {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                    {{"buffer": 0, "byteOffset": 36, "byteLength": 6}},
+                    {{"buffer": 0, "byteOffset": {}, "byteLength": 8}},
+                    {{"buffer": 0, "byteOffset": {}, "byteLength": 24}},
+                    {{"buffer": 0, "byteOffset": {}, "byteLength": 32}}
+                ],
+                "accessors": [
+                    {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                    {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}},
+                    {{"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR"}},
+                    {{"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"}},
+                    {{"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC4"}}
+                ],
+                "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1}}]}}],
+                "animations": [{{
+                    "name": "arm_sweep",
+                    "samplers": [
+                        {{"input": 2, "output": 3, "interpolation": "LINEAR"}},
+                        {{"input": 2, "output": 4, "interpolation": "LINEAR"}}
+                    ],
+                    "channels": [
+                        {{"sampler": 0, "target": {{"node": 0, "path": "translation"}}}},
+                        {{"sampler": 1, "target": {{"node": 1, "path": "rotation"}}}}
+                    ]
+                }}]
+            }}"#,
+            bin.len(),
+            times_off,
+            trans_off,
+            rot_off
+        );
+
+        let glb = pack_glb(&json, &bin);
+        let scene = parse_glb_scene(&glb).expect("parse animated GLB");
+        assert_eq!(scene.nodes.len(), 2);
+        assert_eq!(scene.nodes[1].parent, Some(0));
+        assert_eq!(scene.primitives.len(), 1);
+        assert_eq!(scene.primitives[0].node_index, Some(1));
+        assert_eq!(scene.animations.len(), 1);
+        assert!(approx_eq(scene.animation_duration(0), 2.0, 1e-6));
+
+        // Baked rest-pose vertex 1 should sit at [2.0, 1.0, 0.0]
+        let v1_baked = scene.primitives[0].mesh.vertices[1].pos;
+        assert!(approx_vec3(v1_baked, [2.0, 1.0, 0.0], 1e-5), "baked v1={v1_baked:?}");
+
+        // t = 0.0 -> matches rest pose -> delta is identity, v1 stays [2.0, 1.0, 0.0]
+        let d0 = scene.eval_primitive_delta_matrix(0, 0, 0.0, true);
+        let p0 = d0.transform_point(v1_baked);
+        assert!(approx_vec3(p0, [2.0, 1.0, 0.0], 1e-5), "t=0 p0={p0:?}");
+
+        // t = 1.0 (midpoint) -> parent at [2, 0, 0], child at [0, 1, 0] rotated +45 deg around +Z.
+        // Local [1, 0, 0] rotated +45 deg = [cos45, sin45, 0] -> world = [2 + cos45, 1 + sin45, 0].
+        let d_mid = scene.eval_primitive_delta_matrix(0, 0, 1.0, true);
+        let p_mid = d_mid.transform_point(v1_baked);
+        let expected_mid = [2.0 + FRAC_PI_4.cos(), 1.0 + FRAC_PI_4.sin(), 0.0];
+        assert!(
+            approx_vec3(p_mid, expected_mid, 1e-4),
+            "t=1.0 midpoint got {p_mid:?}, expected {expected_mid:?}"
+        );
+
+        // t = 3.0 with loop_anim=true wraps to 1.0 -> identical to midpoint!
+        let d_loop = scene.eval_primitive_delta_matrix(0, 0, 3.0, true);
+        let p_loop = d_loop.transform_point(v1_baked);
+        assert!(
+            approx_vec3(p_loop, expected_mid, 1e-4),
+            "looped t=3.0 got {p_loop:?}, expected {expected_mid:?}"
+        );
+
+        // t = 3.0 with loop_anim=false clamps to end (t=2.0): parent=[3,0,0], rot=+90 deg ->
+        // local [1,0,0] rotated +90 deg = [0, 1, 0] -> world = [3, 2, 0].
+        let d_clamp = scene.eval_primitive_delta_matrix(0, 0, 3.0, false);
+        let p_clamp = d_clamp.transform_point(v1_baked);
+        let expected_end = [3.0 + FRAC_PI_2.cos(), 1.0 + FRAC_PI_2.sin(), 0.0];
+        assert!(
+            approx_vec3(p_clamp, expected_end, 1e-4),
+            "clamped t=3.0 got {p_clamp:?}, expected {expected_end:?}"
+        );
+
+        // Verify serde backwards-compatibility & new animation defaults on CinemaObjectKind::GltfMesh
+        let obj_min: CinemaObject = serde_json::from_value(serde_json::json!({
+            "type": "gltf_mesh",
+            "src": "asset://prop.glb"
+        }))
+        .expect("deserialize minimal GltfMesh");
+        match obj_min.kind {
+            CinemaObjectKind::GltfMesh {
+                anim_clip,
+                anim_speed,
+                anim_loop,
+                ..
+            } => {
+                assert_eq!(anim_clip, None);
+                assert!(approx_eq(anim_speed, 1.0, 1e-6));
+                assert!(anim_loop);
+            }
+            _ => panic!("expected GltfMesh"),
+        }
+
+        let obj_anim: CinemaObject = serde_json::from_value(serde_json::json!({
+            "type": "gltf_mesh",
+            "src": "asset://prop.glb",
+            "anim_clip": 0,
+            "anim_speed": 1.5,
+            "anim_loop": false
+        }))
+        .expect("deserialize animated GltfMesh");
+        match obj_anim.kind {
+            CinemaObjectKind::GltfMesh {
+                anim_clip,
+                anim_speed,
+                anim_loop,
+                ..
+            } => {
+                assert_eq!(anim_clip, Some(0));
+                assert!(approx_eq(anim_speed, 1.5, 1e-6));
+                assert!(!anim_loop);
+            }
+            _ => panic!("expected GltfMesh"),
+        }
+
+        // Verify eval_animated_node_matrices matches primitive_delta_from_node_matrices directly
+        let node_worlds = scene.eval_animated_node_matrices(0, 1.0, true);
+        assert_eq!(node_worlds.len(), 2);
+        let d_via_worlds = scene.primitive_delta_from_node_matrices(0, &node_worlds);
+        let p_via_worlds = d_via_worlds.transform_point(v1_baked);
+        assert!(approx_vec3(p_via_worlds, expected_mid, 1e-4));
+    }
+
+    #[test]
+    fn glb_step_scale_and_shortest_path_slerp_work() {
+        // Shortest-path SLERP across opposite hemisphere (-q represents same rotation as +q)
+        let q_id = [0.0_f32, 0.0, 0.0, 1.0];
+        let q_90_neg = [0.0_f32, 0.0, -FRAC_PI_4.sin(), -FRAC_PI_4.cos()]; // negated +90 deg
+        let q_mid = quat_slerp(q_id, q_90_neg, 0.5);
+        let m_mid = Mat4::from_quat(q_mid);
+        let rot_pt = m_mid.transform_point([1.0, 0.0, 0.0]);
+        assert!(
+            approx_vec3(rot_pt, [FRAC_PI_4.cos(), FRAC_PI_4.sin(), 0.0], 1e-5),
+            "shortest-path SLERP got {rot_pt:?}"
+        );
+
+        // STEP scale channel: [1,1,1] at t=0.0, [2,3,4] at t=1.0
+        let mut bin = Vec::new();
+        for p in [[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for v in p {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let times_off = bin.len(); // 36
+        for t in [0.0_f32, 1.0_f32] {
+            bin.extend_from_slice(&t.to_le_bytes());
+        }
+        let scale_off = bin.len(); // 44
+        for sc in [[1.0_f32, 1.0, 1.0], [2.0, 3.0, 4.0]] {
+            for v in sc {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let json = format!(
+            r#"{{
+                "asset": {{"version": "2.0"}},
+                "nodes": [{{"mesh": 0}}],
+                "buffers": [{{"byteLength": {}}}],
+                "bufferViews": [
+                    {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                    {{"buffer": 0, "byteOffset": {}, "byteLength": 8}},
+                    {{"buffer": 0, "byteOffset": {}, "byteLength": 24}}
+                ],
+                "accessors": [
+                    {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                    {{"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"}},
+                    {{"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"}}
+                ],
+                "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}}}]}}],
+                "animations": [{{
+                    "samplers": [{{"input": 1, "output": 2, "interpolation": "STEP"}}],
+                    "channels": [{{"sampler": 0, "target": {{"node": 0, "path": "scale"}}}}]
+                }}]
+            }}"#,
+            bin.len(),
+            times_off,
+            scale_off
+        );
+        let scene = parse_glb_scene(&pack_glb(&json, &bin)).expect("parse STEP scale GLB");
+        // At t=0.9 (before t=1.0), STEP holds keyframe 0 -> scale [1,1,1]
+        let d_hold = scene.eval_primitive_delta_matrix(0, 0, 0.9, false);
+        assert!(approx_vec3(d_hold.transform_point([1.0, 1.0, 1.0]), [1.0, 1.0, 1.0], 1e-5));
+        // At t=1.0 (clamped), STEP jumps to keyframe 1 -> scale [2,3,4]
+        let d_jump = scene.eval_primitive_delta_matrix(0, 0, 1.0, false);
+        assert!(approx_vec3(d_jump.transform_point([1.0, 1.0, 1.0]), [2.0, 3.0, 4.0], 1e-5));
+    }
 }

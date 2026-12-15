@@ -9,9 +9,9 @@ public Pinterest boards, and Reference Videos/Movies into 4 collaborative bucket
   3. set_design       — Optional architecture, workshops, interiors & hero props
   4. reference_videos — YouTube/Vimeo video essays, trailers & TMDB movie cinematography refs
 
-Zero-key live sources (sanctioned APIs & official RSS/oEmbed — zero CAPTCHA/anti-bot bypass):
+Zero-key live sources (sanctioned APIs, official RSS/oEmbed & headless CDP — zero CAPTCHA/anti-bot bypass):
   openverse, deviantart, artstation, pinterest_board, cleveland, artic, wikimedia, ia, loc,
-  youtube_oembed, vimeo_oembed, url (OpenGraph og:image)
+  youtube_oembed, vimeo_oembed, url (OpenGraph og:image), agents_browser (headless Chrome CDP)
 
 API-key ready pro providers (activate automatically when env vars are set):
   unsplash (UNSPLASH_ACCESS_KEY), pexels (PEXELS_API_KEY), tmdb (TMDB_API_KEY),
@@ -42,6 +42,12 @@ from PIL import Image, ImageDraw
 USER_AGENT = "VideoCortexMoodboard/1.2 (https://github.com/phenomenon0/video-cortex)"
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 MOODBOARD_HTML_TEMPLATE = SCRIPT_DIR / "moodboard_ui.html"
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+try:
+    import browser_source as _browser_source
+except Exception:
+    _browser_source = None
 
 BUCKETS = ("style_world", "character_design", "set_design", "reference_videos")
 
@@ -61,6 +67,11 @@ def _strip_html(s: str) -> str:
 
 
 def provider_status() -> list[dict[str, Any]]:
+    ab_info: dict[str, Any] = (
+        _browser_source.agents_browser_available()
+        if _browser_source is not None
+        else {"available": False, "chrome_path": None, "cli_path": None, "version": None}
+    )
     return [
         {"id": "polyhaven", "tier": "zero_key", "ready": True, "usage_tier": "cleared_for_render", "notes": "Poly Haven CC0 3D PBR Models (.glb packer with diffuse/normal/ARM maps)"},
         {"id": "openverse", "tier": "zero_key", "ready": True, "usage_tier": "cleared_for_render", "notes": "Flickr CC, Rawpixel, WordPress Photo Dir, Museums"},
@@ -74,6 +85,16 @@ def provider_status() -> list[dict[str, Any]]:
         {"id": "loc", "tier": "zero_key", "ready": True, "usage_tier": "cleared_for_render", "notes": "U.S. Library of Congress (7s non-blocking timeout)"},
         {"id": "video_oembed", "tier": "zero_key", "ready": True, "usage_tier": "moodboard_reference", "notes": "YouTube & Vimeo official oEmbed for reference videos/trailers"},
         {"id": "url", "tier": "zero_key", "ready": True, "usage_tier": "moodboard_reference", "notes": "Any public gallery/portfolio URL via OpenGraph og:image"},
+        {
+            "id": "agents_browser",
+            "tier": "zero_key",
+            "ready": bool(ab_info.get("available")),
+            "usage_tier": "moodboard_reference",
+            "version": ab_info.get("version"),
+            "chrome_path": ab_info.get("chrome_path"),
+            "cli_path": ab_info.get("cli_path"),
+            "notes": "Lolaplex/agents-browser headless Chrome CDP search & JS-rendered gallery extractor (zero API key, skips CAPTCHAs)",
+        },
         {"id": "unsplash", "tier": "api_key", "env": "UNSPLASH_ACCESS_KEY", "ready": bool(os.environ.get("UNSPLASH_ACCESS_KEY")), "usage_tier": "cleared_for_render", "notes": "Unsplash Search API photography"},
         {"id": "pexels", "tier": "api_key", "env": "PEXELS_API_KEY", "ready": bool(os.environ.get("PEXELS_API_KEY")), "usage_tier": "cleared_for_render", "notes": "Pexels Photo & Video Search API"},
         {"id": "tmdb", "tier": "api_key", "env": "TMDB_API_KEY", "ready": bool(os.environ.get("TMDB_API_KEY")), "usage_tier": "moodboard_reference", "notes": "TMDB official movie cinematography backdrops & stills"},
@@ -659,7 +680,9 @@ def filter_and_rank_results(query: str, items: list[dict[str, Any]], max_keep: i
         overlap = sum(1 for t in q_tokens if t in text)
         src = str(it.get("source", ""))
         src_bonus = 1.5 if src.startswith(("polyhaven", "openverse", "wikimedia", "cleveland", "unsplash", "pexels")) else (
-            0.4 if src in ("deviantart", "artstation") else 0.8
+            1.1 if src == "agents_browser" else (
+                0.4 if src in ("deviantart", "artstation") else 0.8
+            )
         )
         # For noisy RSS feeds (DeviantArt), require at least 1 query keyword match in title/url
         if src == "deviantart" and overlap == 0:
@@ -667,6 +690,38 @@ def filter_and_rank_results(query: str, items: list[dict[str, Any]], max_keep: i
         scored.append((overlap * 2.0 + src_bonus, it))
     scored.sort(key=lambda x: -x[0])
     return [it for _, it in scored[:max_keep]]
+
+
+def search_agents_browser(query: str, limit: int = 6) -> list[dict[str, Any]]:
+    if _browser_source is None:
+        print("[warn] moodboard source `agents_browser` unavailable: browser_source module not found", file=sys.stderr)
+        return []
+    status = _browser_source.agents_browser_available()
+    if not status.get("available"):
+        issues = "; ".join(status.get("issues") or ["agents-browser unavailable"])
+        print(f"[warn] moodboard source `agents_browser` unavailable: {issues}", file=sys.stderr)
+        return []
+    return _browser_source.search_web_images_and_pages(query, limit=limit)
+
+
+def fetch_browser_gallery_url(spec: str, limit: int = 8) -> tuple[str, list[dict[str, Any]]]:
+    """Parse `[<bucket>:]<url>` (or `<bucket>=<url>`) and scrape a JS-rendered gallery via agents-browser."""
+    raw = (spec or "").strip()
+    bucket = "style_world"
+    url = raw
+    for bkt in BUCKETS:
+        for sep in (":", "="):
+            prefix = f"{bkt}{sep}"
+            if raw.startswith(prefix) and raw[len(prefix):].strip().startswith(("http://", "https://")):
+                bucket = bkt
+                url = raw[len(prefix):].strip()
+                break
+        if url != raw:
+            break
+    if _browser_source is None:
+        print(f"[warn] browser url `{url}` skipped: browser_source module not found", file=sys.stderr)
+        return bucket, []
+    return bucket, _browser_source.extract_gallery_images(url, limit=limit)
 
 
 def search_multi_source(query: str, sources: list[str], limit_per_source: int = 3) -> list[dict[str, Any]]:
@@ -682,6 +737,7 @@ def search_multi_source(query: str, sources: list[str], limit_per_source: int = 
         "unsplash": search_unsplash,
         "pexels": search_pexels,
         "tmdb": search_tmdb_movies,
+        "agents_browser": search_agents_browser,
     }
     out: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(sources)))) as pool:
@@ -868,6 +924,7 @@ def main() -> int:
     cp.add_argument("--movie-query", default="", help="Optional movie/cinematography search query (uses TMDB if TMDB_API_KEY set, else IA/Openverse)")
     cp.add_argument("--pinterest-board", action="append", default=[], help="Public Pinterest board URL or <user>/<board> (repeatable)")
     cp.add_argument("--ref-url", action="append", default=[], help="Direct gallery/portfolio/still URL to pin via OpenGraph (repeatable)")
+    cp.add_argument("--browser-url", action="append", default=[], help="JS-rendered gallery/museum/portfolio URL to scrape via headless agents-browser (repeatable; optional '<bucket>:<url>' prefix)")
     cp.add_argument("--pin-local", action="append", default=[], help="Pin a curated local image as <bucket>:<title>:<path> (repeatable)")
     cp.add_argument("--video-url", action="append", default=[], help="Reference YouTube/Vimeo video or movie trailer URL (repeatable)")
     cp.add_argument("--sources", default="openverse,wikimedia,polyhaven,cleveland,artstation,deviantart", help="Comma-separated gallery sources")
@@ -903,12 +960,12 @@ def main() -> int:
             it["bucket"] = "style_world"
             raw_items.append(it)
     if args.character_query:
-        char_sources = [s for s in sources if s in ("deviantart", "artstation", "openverse", "cleveland", "artic", "unsplash", "pexels", "wikimedia")] or sources
+        char_sources = [s for s in sources if s in ("deviantart", "artstation", "openverse", "cleveland", "artic", "unsplash", "pexels", "wikimedia", "agents_browser")] or sources
         for it in search_multi_source(args.character_query, char_sources, args.limit):
             it["bucket"] = "character_design"
             raw_items.append(it)
     if args.set_query:
-        set_sources = [s for s in sources if s in ("polyhaven", "openverse", "wikimedia", "deviantart", "artstation", "unsplash", "pexels")] or sources
+        set_sources = [s for s in sources if s in ("polyhaven", "openverse", "wikimedia", "deviantart", "artstation", "unsplash", "pexels", "agents_browser")] or sources
         for it in search_multi_source(args.set_query, set_sources, args.limit):
             it["bucket"] = "set_design"
             raw_items.append(it)
@@ -937,6 +994,15 @@ def main() -> int:
                 raw_items.append(it)
         except Exception as exc:
             print(f"[warn] ref url `{ru}` failed: {exc}", file=sys.stderr)
+
+    for bu in args.browser_url:
+        try:
+            bkt, items = fetch_browser_gallery_url(bu, limit=max(args.limit * 2, 6))
+            for it in items:
+                it["bucket"] = bkt
+                raw_items.append(it)
+        except Exception as exc:
+            print(f"[warn] browser url `{bu}` failed: {exc}", file=sys.stderr)
 
     for vu in args.video_url:
         try:

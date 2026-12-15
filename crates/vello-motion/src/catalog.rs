@@ -1053,6 +1053,9 @@ pub fn render_look_specimen_from_image(
                 polaroid: false,
                 caption: None,
                 sepia: AnimValue::Constant(0.0),
+                video_start_sec: 0.0,
+                video_speed: 1.0,
+                video_loop: true,
             },
         }],
     };

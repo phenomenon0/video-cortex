@@ -1,13 +1,29 @@
-//! Unified binary asset & raster image store supporting Cowrie `asset://` embedded
-//! blobs (fail-closed for untrusted bundles), local PNG/JPEG/WebP files, and built-in
-//! procedural cinema textures (blueprint, vintage map, factory door, window grid, wood desk).
+//! Unified binary asset, raster image, Radiance `.hdr` float32 HDRI, and FFmpeg video-clip
+//! store supporting Cowrie `asset://` embedded blobs (fail-closed for untrusted bundles),
+//! local PNG/JPEG/WebP/`.hdr`/`.mp4`/`.mov`/`.webm`/`.mkv` files, and built-in procedural
+//! cinema textures (blueprint, vintage map, factory door, window grid, wood desk, HDRI).
 
 use crate::cowrie_bundle::ASSET_URI_PREFIX;
+use crate::video_clip::{VideoClipCache, VideoUriSpec, is_video_uri, parse_video_uri};
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+
+static EMBEDDED_VIDEO_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+struct TempEmbeddedVideo {
+    path: PathBuf,
+}
+
+impl Drop for TempEmbeddedVideo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
 
 /// Decoded tightly-packed RGBA8 image shared across 2D Vello (`draw_image`) and 3D `wgpu` textures.
 #[derive(Clone, Debug)]
@@ -68,14 +84,374 @@ impl DecodedImage {
     }
 }
 
+/// Decoded linear float32 Radiance `.hdr` (RGBE / XYZE) HDRI environment map.
+/// Preserves unbounded linear radiance highlights (`> 1.0`) for true `Rgba16Float` IBL.
+#[derive(Clone, Debug)]
+pub struct DecodedHdrImage {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly-packed linear HDR RGBA float32 pixels (`width * height * 4` floats, alpha = `1.0`).
+    pub rgba_f32: Arc<Vec<f32>>,
+}
+
+/// Returns `true` if `src` ends with a Radiance HDR extension (`.hdr` or `.pic`, case-insensitive).
+pub fn is_hdr_uri(src: &str) -> bool {
+    let trimmed = src.trim();
+    if trimmed.is_empty() || trimmed.starts_with("procedural://") {
+        return false;
+    }
+    let clean = trimmed
+        .split('#')
+        .next()
+        .unwrap_or(trimmed)
+        .split('?')
+        .next()
+        .unwrap_or(trimmed);
+    Path::new(clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("hdr"))
+}
+
+/// Returns `true` if raw bytes begin with a Radiance RGBE header magic (`#?RADIANCE` or `#?RGBE`).
+pub fn is_hdr_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"#?RADIANCE") || bytes.starts_with(b"#?RGBE")
+}
+
+/// Convert an IEEE-754 binary32 `f32` to IEEE-754 binary16 (`f16`) bits (`u16`).
+/// Clamps overflow to finite `65504.0` (`0x7BFF`) and maps NaN to `0.0` so GPU bilinear
+/// filtering of `Rgba16Float` HDRI textures never introduces `Inf`/`NaN` artifacts.
+#[inline]
+pub fn f32_to_f16(val: f32) -> u16 {
+    if !val.is_finite() {
+        return if val.is_nan() {
+            0
+        } else if val.is_sign_negative() {
+            0xFBFF
+        } else {
+            0x7BFF
+        };
+    }
+    let bits = val.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x007F_FFFF;
+
+    if exp == 0 {
+        return sign;
+    }
+
+    let unbiased = exp - 127;
+    if unbiased > 15 {
+        return sign | 0x7BFF;
+    }
+    if unbiased < -14 {
+        if unbiased < -24 {
+            return sign;
+        }
+        let full_mant = mant | 0x0080_0000;
+        let shift = (-14 - unbiased) as u32 + 13;
+        let half_mant = full_mant >> shift;
+        let rem = full_mant & ((1u32 << shift) - 1);
+        let half_bit = 1u32 << (shift - 1);
+        let rounded = if rem > half_bit || (rem == half_bit && (half_mant & 1) != 0) {
+            half_mant + 1
+        } else {
+            half_mant
+        };
+        return sign | (rounded as u16);
+    }
+
+    let h_exp = ((unbiased + 15) as u32) << 10;
+    let h_mant = mant >> 13;
+    let rem = mant & 0x1FFF;
+    let rounded = if rem > 0x1000 || (rem == 0x1000 && (h_mant & 1) != 0) {
+        h_exp + h_mant + 1
+    } else {
+        h_exp + h_mant
+    };
+    if rounded >= 0x7C00 {
+        sign | 0x7BFF
+    } else {
+        sign | (rounded as u16)
+    }
+}
+
+impl DecodedHdrImage {
+    /// Zero-dependency parser for Radiance RGBE/XYZE `.hdr` files supporting uncompressed,
+    /// old-style RLE, and new-style adaptive channel-separated RLE scanlines.
+    pub fn from_hdr_bytes(bytes: &[u8]) -> Result<Self> {
+        if !is_hdr_bytes(bytes) {
+            bail!("Invalid Radiance HDR magic: expected `#?RADIANCE` or `#?RGBE`");
+        }
+
+        let mut pos = 0usize;
+        let read_line = |pos: &mut usize| -> Result<&[u8]> {
+            if *pos >= bytes.len() {
+                bail!("Unexpected EOF while parsing Radiance HDR header");
+            }
+            let start = *pos;
+            while *pos < bytes.len() && bytes[*pos] != b'\n' {
+                *pos += 1;
+            }
+            let mut end = *pos;
+            if *pos < bytes.len() && bytes[*pos] == b'\n' {
+                *pos += 1;
+            }
+            if end > start && bytes[end - 1] == b'\r' {
+                end -= 1;
+            }
+            Ok(&bytes[start..end])
+        };
+
+        // First line is the `#?RADIANCE` / `#?RGBE` signature
+        let _magic = read_line(&mut pos)?;
+
+        let mut is_xyze = false;
+        let mut saw_empty = false;
+        for _ in 0..256 {
+            let line = read_line(&mut pos)?;
+            if line.is_empty() {
+                saw_empty = true;
+                break;
+            }
+            if line[0] == b'#' {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(line) {
+                let trimmed = text.trim();
+                if let Some(fmt_val) = trimmed
+                    .strip_prefix("FORMAT=")
+                    .or_else(|| trimmed.strip_prefix("format="))
+                {
+                    let fmt_lc = fmt_val.trim().to_ascii_lowercase();
+                    match fmt_lc.as_str() {
+                        "32-bit_rle_rgbe" => is_xyze = false,
+                        "32-bit_rle_xyze" => is_xyze = true,
+                        other => bail!("Unsupported Radiance HDR FORMAT `{other}`"),
+                    }
+                }
+            }
+        }
+        if !saw_empty {
+            bail!("Radiance HDR header missing terminating empty line");
+        }
+
+        let res_line = read_line(&mut pos)?;
+        let res_str = std::str::from_utf8(res_line)
+            .context("Radiance HDR resolution line is not valid UTF-8")?;
+        let parts: Vec<&str> = res_str.split_whitespace().collect();
+        if parts.len() != 4 {
+            bail!("Invalid Radiance HDR resolution line `{res_str}` (expected `-Y <H> +X <W>`)");
+        }
+
+        let (flip_y, flip_x, height, width) = match (parts[0], parts[2]) {
+            ("-Y", "+X") => (false, false, parts[1].parse::<u32>(), parts[3].parse::<u32>()),
+            ("+Y", "+X") => (true, false, parts[1].parse::<u32>(), parts[3].parse::<u32>()),
+            ("-Y", "-X") => (false, true, parts[1].parse::<u32>(), parts[3].parse::<u32>()),
+            ("+Y", "-X") => (true, true, parts[1].parse::<u32>(), parts[3].parse::<u32>()),
+            (a, b) => bail!("Unsupported Radiance HDR axis orientation `{a} ... {b}`"),
+        };
+        let height = height.context("Invalid Radiance HDR height")?;
+        let width = width.context("Invalid Radiance HDR width")?;
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            bail!("Radiance HDR dimensions {width}x{height} outside safe bounds (1..=16384)");
+        }
+        let pixel_count = (width as usize)
+            .checked_mul(height as usize)
+            .context("Radiance HDR pixel count overflowed")?;
+        if pixel_count > 64_000_000 {
+            bail!("Radiance HDR pixel count {pixel_count} exceeds 64M safe bound");
+        }
+
+        let mut rgba_f32 = vec![0.0_f32; pixel_count * 4];
+        let w_usize = width as usize;
+        let mut scanline = vec![0u8; w_usize * 4]; // interleaved RGBE for one scanline
+
+        for row in 0..(height as usize) {
+            if pos + 4 > bytes.len() {
+                bail!("Truncated Radiance HDR scanline at row {row}/{height}");
+            }
+            let b0 = bytes[pos];
+            let b1 = bytes[pos + 1];
+            let b2 = bytes[pos + 2];
+            let b3 = bytes[pos + 3];
+            let is_new_rle = width >= 8
+                && width <= 32767
+                && b0 == 2
+                && b1 == 2
+                && (b2 & 0x80) == 0
+                && (((b2 as u32) << 8) | (b3 as u32)) == width;
+
+            if is_new_rle {
+                pos += 4;
+                for ch in 0..4usize {
+                    let mut x = 0usize;
+                    while x < w_usize {
+                        if pos >= bytes.len() {
+                            bail!("Truncated Radiance HDR RLE channel {ch} at row {row}");
+                        }
+                        let code = bytes[pos];
+                        pos += 1;
+                        if code > 128 {
+                            let count = (code - 128) as usize;
+                            if pos >= bytes.len() || x + count > w_usize {
+                                bail!("Invalid Radiance HDR RLE run length at row {row} ch {ch}");
+                            }
+                            let val = bytes[pos];
+                            pos += 1;
+                            for i in 0..count {
+                                scanline[(x + i) * 4 + ch] = val;
+                            }
+                            x += count;
+                        } else if code > 0 {
+                            let count = code as usize;
+                            if pos + count > bytes.len() || x + count > w_usize {
+                                bail!("Invalid Radiance HDR RLE literal length at row {row} ch {ch}");
+                            }
+                            for i in 0..count {
+                                scanline[(x + i) * 4 + ch] = bytes[pos + i];
+                            }
+                            pos += count;
+                            x += count;
+                        } else {
+                            bail!("Invalid zero RLE count in Radiance HDR row {row} ch {ch}");
+                        }
+                    }
+                }
+            } else {
+                // Uncompressed or old-style RLE scanline
+                scanline[0] = b0;
+                scanline[1] = b1;
+                scanline[2] = b2;
+                scanline[3] = b3;
+                pos += 4;
+                let mut x = 1usize;
+                let mut rshift = 0u32;
+                while x < w_usize {
+                    if pos + 4 > bytes.len() {
+                        bail!("Truncated uncompressed Radiance HDR row {row} at col {x}");
+                    }
+                    let r = bytes[pos];
+                    let g = bytes[pos + 1];
+                    let b = bytes[pos + 2];
+                    let e = bytes[pos + 3];
+                    pos += 4;
+                    if r == 1 && g == 1 && b == 1 {
+                        let count = (e as usize).checked_shl(rshift).unwrap_or(usize::MAX);
+                        if count == 0 || x + count > w_usize {
+                            bail!("Invalid old-style Radiance HDR RLE run at row {row} col {x}");
+                        }
+                        let prev = [
+                            scanline[(x - 1) * 4],
+                            scanline[(x - 1) * 4 + 1],
+                            scanline[(x - 1) * 4 + 2],
+                            scanline[(x - 1) * 4 + 3],
+                        ];
+                        for i in 0..count {
+                            let dst = (x + i) * 4;
+                            scanline[dst..dst + 4].copy_from_slice(&prev);
+                        }
+                        x += count;
+                        rshift = rshift.saturating_add(8);
+                    } else {
+                        let dst = x * 4;
+                        scanline[dst] = r;
+                        scanline[dst + 1] = g;
+                        scanline[dst + 2] = b;
+                        scanline[dst + 3] = e;
+                        x += 1;
+                        rshift = 0;
+                    }
+                }
+            }
+
+            let dst_y = if flip_y {
+                (height as usize - 1) - row
+            } else {
+                row
+            };
+            for col in 0..w_usize {
+                let src = col * 4;
+                let r_b = scanline[src];
+                let g_b = scanline[src + 1];
+                let b_b = scanline[src + 2];
+                let e_b = scanline[src + 3];
+
+                let (mut r, mut g, mut b) = if e_b == 0 {
+                    (0.0_f32, 0.0_f32, 0.0_f32)
+                } else {
+                    let scale = 2.0_f32.powi((e_b as i32) - 136);
+                    (r_b as f32 * scale, g_b as f32 * scale, b_b as f32 * scale)
+                };
+
+                if is_xyze {
+                    // Convert CIE XYZ radiance to linear Rec.709 / sRGB primaries
+                    let (x, y, z) = (r, g, b);
+                    r = (3.2404542 * x - 1.5371385 * y - 0.4985314 * z).max(0.0);
+                    g = (-0.9692660 * x + 1.8760108 * y + 0.0415560 * z).max(0.0);
+                    b = (0.0556434 * x - 0.2040259 * y + 1.0572252 * z).max(0.0);
+                }
+
+                let dst_x = if flip_x { (w_usize - 1) - col } else { col };
+                let out_idx = (dst_y * w_usize + dst_x) * 4;
+                rgba_f32[out_idx] = r;
+                rgba_f32[out_idx + 1] = g;
+                rgba_f32[out_idx + 2] = b;
+                rgba_f32[out_idx + 3] = 1.0;
+            }
+        }
+
+        Ok(Self {
+            width,
+            height,
+            rgba_f32: Arc::new(rgba_f32),
+        })
+    }
+
+    /// Pack linear HDR pixels into tightly-packed little-endian `Rgba16Float` bytes
+    /// (`width * height * 8` bytes) for direct `wgpu::TextureFormat::Rgba16Float` upload.
+    pub fn to_rgba16f_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.rgba_f32.len() * 2);
+        for px in self.rgba_f32.chunks_exact(4) {
+            let r = if px[0].is_finite() { px[0].clamp(0.0, 65504.0) } else { 0.0 };
+            let g = if px[1].is_finite() { px[1].clamp(0.0, 65504.0) } else { 0.0 };
+            let b = if px[2].is_finite() { px[2].clamp(0.0, 65504.0) } else { 0.0 };
+            out.extend_from_slice(&f32_to_f16(r).to_le_bytes());
+            out.extend_from_slice(&f32_to_f16(g).to_le_bytes());
+            out.extend_from_slice(&f32_to_f16(b).to_le_bytes());
+            out.extend_from_slice(&0x3C00_u16.to_le_bytes()); // 1.0f16 alpha
+        }
+        out
+    }
+
+    /// Reinhard-tonemapped sRGB RGBA8 fallback for displaying an `.hdr` image in 2D contexts.
+    pub fn to_tonemapped_rgba8(&self) -> Result<DecodedImage> {
+        let mut rgba = Vec::with_capacity(self.rgba_f32.len());
+        for px in self.rgba_f32.chunks_exact(4) {
+            for c in &px[..3] {
+                let lin = if c.is_finite() { c.max(0.0) } else { 0.0 };
+                let tm = lin / (1.0 + lin);
+                let srgb = tm.powf(1.0 / 2.2);
+                rgba.push((srgb * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+            rgba.push(255);
+        }
+        DecodedImage::from_rgba(self.width, self.height, rgba)
+    }
+}
+
 /// Runtime asset store holding embedded Cowrie binary blobs, optional IR base directory,
-/// and decoded raster image cache.
+/// decoded raster image cache, Radiance `.hdr` float32 cache, and FFmpeg video-clip cache.
 #[derive(Debug, Clone)]
 pub struct AssetLibrary {
     embedded: BTreeMap<String, Vec<u8>>,
     base_dir: Option<PathBuf>,
     allow_external_fs: bool,
     image_cache: HashMap<String, Arc<DecodedImage>>,
+    hdr_cache: HashMap<String, Arc<DecodedHdrImage>>,
+    video_cache: VideoClipCache,
+    embedded_video_files: HashMap<String, Arc<TempEmbeddedVideo>>,
 }
 
 impl Default for AssetLibrary {
@@ -95,11 +471,80 @@ impl AssetLibrary {
             base_dir,
             allow_external_fs,
             image_cache: HashMap::new(),
+            hdr_cache: HashMap::new(),
+            video_cache: VideoClipCache::default(),
+            embedded_video_files: HashMap::new(),
         }
     }
 
     pub fn embedded_count(&self) -> usize {
         self.embedded.len()
+    }
+
+    pub fn allow_external_fs(&self) -> bool {
+        self.allow_external_fs
+    }
+
+    /// Resolve a trusted external path relative to `base_dir` (enforces `allow_external_fs`).
+    fn resolve_external_path(&self, raw_path: &str, display_src: &str) -> Result<PathBuf> {
+        if !self.allow_external_fs {
+            bail!(
+                "Refused external filesystem asset `{display_src}` under untrusted/tainted Cowrie trust policy"
+            );
+        }
+        let p = Path::new(raw_path);
+        Ok(if p.is_absolute() {
+            p.to_path_buf()
+        } else if let Some(base) = &self.base_dir {
+            base.join(p)
+        } else {
+            p.to_path_buf()
+        })
+    }
+
+    /// Resolve a video URI (`video://...`, `asset://clip.mp4`, or filesystem path) into a local
+    /// file path decodable by `ffmpeg`, enforcing `allow_external_fs` (fail-closed for untrusted
+    /// Cowrie bundles!).
+    fn resolve_video_path(&mut self, src: &str) -> Result<(PathBuf, VideoUriSpec)> {
+        let spec = parse_video_uri(src);
+        if let Some(name) = spec.path.strip_prefix(ASSET_URI_PREFIX) {
+            if let Some(existing) = self.embedded_video_files.get(name) {
+                return Ok((existing.path.clone(), spec));
+            }
+            let bytes = self
+                .embedded
+                .get(name)
+                .with_context(|| format!("Embedded Cowrie video asset `{src}` not found in bundle"))?;
+            let ext = Path::new(name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()))
+                .unwrap_or("mp4");
+            let base_tmp = if Path::new("/var/tmp").is_dir() {
+                PathBuf::from("/var/tmp/vello-motion-video-embedded")
+            } else {
+                std::env::temp_dir().join("vello-motion-video-embedded")
+            };
+            std::fs::create_dir_all(&base_tmp).with_context(|| {
+                format!(
+                    "Failed creating temp directory for embedded video asset {}",
+                    base_tmp.display()
+                )
+            })?;
+            let seq = EMBEDDED_VIDEO_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = base_tmp.join(format!("emb_{}_{}.{}", std::process::id(), seq, ext));
+            std::fs::write(&tmp_path, bytes).with_context(|| {
+                format!("Failed materializing embedded video asset `{src}`")
+            })?;
+            let guard = Arc::new(TempEmbeddedVideo {
+                path: tmp_path.clone(),
+            });
+            self.embedded_video_files.insert(name.to_string(), guard);
+            return Ok((tmp_path, spec));
+        }
+
+        let resolved = self.resolve_external_path(&spec.path, src)?;
+        Ok((resolved, spec))
     }
 
     /// Resolve raw binary bytes from `asset://<name>` or (when trusted) a local file path.
@@ -112,27 +557,139 @@ impl AssetLibrary {
                 .with_context(|| format!("Embedded Cowrie asset `{src}` not found in bundle"));
         }
 
-        if !self.allow_external_fs {
-            bail!(
-                "Refused external filesystem asset `{src}` under untrusted/tainted Cowrie trust policy"
-            );
-        }
-
-        let p = Path::new(src);
-        let resolved = if p.is_absolute() {
-            p.to_path_buf()
-        } else if let Some(base) = &self.base_dir {
-            base.join(p)
-        } else {
-            p.to_path_buf()
-        };
-
+        let resolved = self.resolve_external_path(src, src)?;
         std::fs::read(&resolved)
             .with_context(|| format!("Failed reading asset `{src}` from {}", resolved.display()))
     }
 
-    /// Load and cache a decoded RGBA8 image from `asset://`, `procedural://<kind>`, or disk.
+    /// Load and cache a decoded linear float32 Radiance `.hdr` HDRI image.
+    pub fn load_hdr_image(&mut self, src: &str) -> Result<Arc<DecodedHdrImage>> {
+        if let Some(cached) = self.hdr_cache.get(src) {
+            return Ok(Arc::clone(cached));
+        }
+        let bytes = self.load_bytes(src)?;
+        let decoded = DecodedHdrImage::from_hdr_bytes(&bytes)
+            .with_context(|| format!("Failed decoding Radiance HDR asset `{src}`"))?;
+        let arc = Arc::new(decoded);
+        self.hdr_cache.insert(src.to_string(), Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    /// Return `Ok(Some(hdr))` if `src` is a Radiance `.hdr` file (detected by `.hdr` extension
+    /// or `#?RADIANCE` / `#?RGBE` magic header), or `Ok(None)` for 8-bit/procedural assets.
+    pub fn try_load_hdr_image(&mut self, src: &str) -> Result<Option<Arc<DecodedHdrImage>>> {
+        if src.starts_with("procedural://") || is_video_uri(src) {
+            return Ok(None);
+        }
+        if let Some(cached) = self.hdr_cache.get(src) {
+            return Ok(Some(Arc::clone(cached)));
+        }
+        if is_hdr_uri(src) {
+            return Ok(Some(self.load_hdr_image(src)?));
+        }
+        if let Some(name) = src.strip_prefix(ASSET_URI_PREFIX) {
+            if let Some(blob) = self.embedded.get(name)
+                && is_hdr_bytes(blob)
+            {
+                return Ok(Some(self.load_hdr_image(src)?));
+            }
+            return Ok(None);
+        }
+        if self.allow_external_fs {
+            let resolved = self.resolve_external_path(src, src)?;
+            if let Ok(mut f) = std::fs::File::open(&resolved) {
+                use std::io::Read;
+                let mut magic = [0u8; 10];
+                if let Ok(n) = f.read(&mut magic)
+                    && is_hdr_bytes(&magic[..n])
+                {
+                    return Ok(Some(self.load_hdr_image(src)?));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Probe bounded `(width, height)` of a video clip via `ffprobe` (cached).
+    pub fn video_dimensions(&mut self, src: &str) -> Result<(u32, u32)> {
+        let (path, _) = self.resolve_video_path(src)?;
+        let meta = self.video_cache.probe_path(&path)?;
+        Ok((meta.out_width, meta.out_height))
+    }
+
+    /// Decode a video frame at `scene_time_sec` using explicit `(start_sec, speed, loop_clip)`
+    /// playback settings (with optional URI query overrides when defaults are passed).
+    /// Returns `(decoded_rgba8, quantized_clip_frame_idx)`.
+    pub fn load_video_frame(
+        &mut self,
+        src: &str,
+        scene_time_sec: f64,
+        start_sec: f64,
+        speed: f64,
+        loop_clip: bool,
+    ) -> Result<(Arc<DecodedImage>, u64)> {
+        let (path, spec) = self.resolve_video_path(src)?;
+        let eff_start = if start_sec > 0.0 {
+            start_sec
+        } else {
+            spec.start_sec.unwrap_or(0.0)
+        };
+        let eff_speed = if (speed - 1.0).abs() > 1e-6 {
+            speed
+        } else {
+            spec.speed.unwrap_or(speed)
+        };
+        let eff_loop = spec.loop_clip.unwrap_or(loop_clip);
+        self.video_cache
+            .decode_frame_at_time(&path, scene_time_sec, eff_start, eff_speed, eff_loop)
+    }
+
+    /// Decode a video frame using URI query params (`?start=&speed=&loop=`) or defaults
+    /// (`start=0.0, speed=1.0, loop=true`). Ideal for 3D `MaterialPbr.texture` video planes.
+    pub fn load_video_frame_uri(
+        &mut self,
+        src: &str,
+        scene_time_sec: f64,
+    ) -> Result<(Arc<DecodedImage>, u64)> {
+        let (path, spec) = self.resolve_video_path(src)?;
+        let start = spec.start_sec.unwrap_or(0.0);
+        let speed = spec.speed.unwrap_or(1.0);
+        let loop_clip = spec.loop_clip.unwrap_or(true);
+        self.video_cache
+            .decode_frame_at_time(&path, scene_time_sec, start, speed, loop_clip)
+    }
+
+    /// Decode a video frame and optionally apply archival sepia grading.
+    pub fn load_video_frame_sepia(
+        &mut self,
+        src: &str,
+        scene_time_sec: f64,
+        start_sec: f64,
+        speed: f64,
+        loop_clip: bool,
+        sepia_amount: f32,
+    ) -> Result<Arc<DecodedImage>> {
+        let (frame_img, _) =
+            self.load_video_frame(src, scene_time_sec, start_sec, speed, loop_clip)?;
+        let amt = sepia_amount.clamp(0.0, 1.0);
+        if amt <= 0.01 {
+            return Ok(frame_img);
+        }
+        let graded = apply_sepia_rgba(&frame_img.rgba, amt);
+        Ok(Arc::new(DecodedImage::from_rgba(
+            frame_img.width,
+            frame_img.height,
+            graded,
+        )?))
+    }
+
+    /// Load and cache a decoded RGBA8 image from `asset://`, `procedural://<kind>`, `.hdr`
+    /// (Reinhard-tonemapped fallback), video frame 0, or disk.
     pub fn load_image(&mut self, src: &str) -> Result<Arc<DecodedImage>> {
+        if is_video_uri(src) {
+            let (img, _) = self.load_video_frame_uri(src, 0.0)?;
+            return Ok(img);
+        }
         if let Some(cached) = self.image_cache.get(src) {
             return Ok(Arc::clone(cached));
         }
@@ -141,8 +698,14 @@ impl AssetLibrary {
             synthesize_procedural_texture(proc_spec)?
         } else {
             let bytes = self.load_bytes(src)?;
-            DecodedImage::from_encoded_bytes(&bytes)
-                .with_context(|| format!("Failed decoding image asset `{src}`"))?
+            if is_hdr_uri(src) || is_hdr_bytes(&bytes) {
+                let hdr = DecodedHdrImage::from_hdr_bytes(&bytes)
+                    .with_context(|| format!("Failed decoding Radiance HDR asset `{src}`"))?;
+                hdr.to_tonemapped_rgba8()?
+            } else {
+                DecodedImage::from_encoded_bytes(&bytes)
+                    .with_context(|| format!("Failed decoding image asset `{src}`"))?
+            }
         };
 
         let arc = Arc::new(decoded);
@@ -168,8 +731,14 @@ impl AssetLibrary {
         Ok(decoded)
     }
 
-    /// Look up cached or newly decoded image dimensions `(width, height)`.
+    /// Look up cached or newly decoded image/video dimensions `(width, height)`.
     pub fn image_dimensions(&mut self, src: &str) -> Option<(u32, u32)> {
+        if is_video_uri(src) {
+            return self.video_dimensions(src).ok();
+        }
+        if is_hdr_uri(src) {
+            return self.load_hdr_image(src).ok().map(|h| (h.width, h.height));
+        }
         self.load_image(src).ok().map(|img| (img.width, img.height))
     }
 
@@ -864,4 +1433,126 @@ fn gen_hdri_env(w: u32, h: u32, preset: u8) -> Result<DecodedImage> {
         }
     }
     DecodedImage::from_rgba(w, h, rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f16_to_f32_test(bits: u16) -> f32 {
+        let sign = ((bits & 0x8000) as u32) << 16;
+        let exp = ((bits >> 10) & 0x1F) as i32;
+        let mant = (bits & 0x03FF) as u32;
+        if exp == 0 {
+            if mant == 0 {
+                return f32::from_bits(sign);
+            }
+            let val = (mant as f32) * 2.0_f32.powi(-24);
+            return if sign != 0 { -val } else { val };
+        }
+        let f_exp = ((exp - 15 + 127) as u32) << 23;
+        f32::from_bits(sign | f_exp | (mant << 13))
+    }
+
+    #[test]
+    fn radiance_hdr_uncompressed_preserves_hdr_highlights_above_one() {
+        // Minimal valid 2x2 uncompressed `#?RADIANCE` file:
+        // Pixel (0,0): [255, 128, 0, 132] -> scale = 2^(132-136) = 1/16 -> (15.9375, 8.0, 0.0)
+        // Pixel (1,0): [128, 128, 128, 129] -> scale = 2^(-7) = 1/128 -> (1.0, 1.0, 1.0)
+        // Pixel (0,1): [0, 0, 0, 0] -> exact black (0.0, 0.0, 0.0)
+        // Pixel (1,1): [128, 64, 32, 135] -> scale = 2^(-1) = 0.5 -> (64.0, 32.0, 16.0)
+        let mut bytes = b"#?RADIANCE\n# test hdr\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n".to_vec();
+        bytes.extend_from_slice(&[
+            255, 128, 0, 132, // (0,0) HDR sun highlight > 1.0
+            128, 128, 128, 129, // (1,0) unit white
+            0, 0, 0, 0, // (0,1) zero radiance
+            128, 64, 32, 135, // (1,1) ultra-bright 64.0 radiance
+        ]);
+
+        assert!(is_hdr_bytes(&bytes));
+        assert!(is_hdr_uri("studio_4k.HDR"));
+        assert!(!is_hdr_uri("studio_4k.png"));
+
+        let hdr = DecodedHdrImage::from_hdr_bytes(&bytes).expect("decode uncompressed .hdr");
+        assert_eq!((hdr.width, hdr.height), (2, 2));
+        assert_eq!(hdr.rgba_f32.len(), 16);
+
+        // Pixel (0,0)
+        assert!((hdr.rgba_f32[0] - 15.9375).abs() < 1e-4);
+        assert!((hdr.rgba_f32[1] - 8.0).abs() < 1e-4);
+        assert_eq!(hdr.rgba_f32[2], 0.0);
+        assert_eq!(hdr.rgba_f32[3], 1.0);
+
+        // Pixel (1,0)
+        assert!((hdr.rgba_f32[4] - 1.0).abs() < 1e-5);
+        assert!((hdr.rgba_f32[5] - 1.0).abs() < 1e-5);
+        assert!((hdr.rgba_f32[6] - 1.0).abs() < 1e-5);
+
+        // Pixel (0,1)
+        assert_eq!(&hdr.rgba_f32[8..12], &[0.0, 0.0, 0.0, 1.0]);
+
+        // Pixel (1,1): true HDR radiance > 1.0
+        assert!((hdr.rgba_f32[12] - 64.0).abs() < 1e-4);
+        assert!((hdr.rgba_f32[13] - 32.0).abs() < 1e-4);
+        assert!((hdr.rgba_f32[14] - 16.0).abs() < 1e-4);
+
+        // Verify Rgba16Float packing preserves HDR values > 1.0 cleanly
+        let f16_bytes = hdr.to_rgba16f_bytes();
+        assert_eq!(f16_bytes.len(), 2 * 2 * 8);
+        let p00_r = f16_to_f32_test(u16::from_le_bytes([f16_bytes[0], f16_bytes[1]]));
+        let p11_r = f16_to_f32_test(u16::from_le_bytes([f16_bytes[24], f16_bytes[25]]));
+        assert!((p00_r - 15.9375).abs() < 0.05, "got f16 r={p00_r}");
+        assert!((p11_r - 64.0).abs() < 0.1, "got f16 r={p11_r}");
+    }
+
+    #[test]
+    fn radiance_hdr_adaptive_rle_decodes_cleanly() {
+        // Minimal 8x2 `#?RGBE` new-style adaptive RLE image (width=8 triggers new RLE header [2,2,0,8])
+        let mut bytes = b"#?RGBE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 8\n".to_vec();
+
+        // Row 0: RLE run of 8 identical HDR pixels [200, 100, 50, 134] -> scale = 2^(-2) = 0.25 -> (50.0, 25.0, 12.5)
+        bytes.extend_from_slice(&[2, 2, 0, 8]);
+        bytes.extend_from_slice(&[128 + 8, 200]); // R plane: run of 8 * 200
+        bytes.extend_from_slice(&[128 + 8, 100]); // G plane: run of 8 * 100
+        bytes.extend_from_slice(&[128 + 8, 50]); // B plane: run of 8 * 50
+        bytes.extend_from_slice(&[128 + 8, 134]); // E plane: run of 8 * 134
+
+        // Row 1: literal run of 8 pixels with increasing R and constant G=0, B=0, E=130 (scale=2^-6=1/64)
+        bytes.extend_from_slice(&[2, 2, 0, 8]);
+        bytes.extend_from_slice(&[8, 64, 128, 192, 255, 64, 128, 192, 255]); // R literal 8
+        bytes.extend_from_slice(&[128 + 8, 0]); // G run 8 * 0
+        bytes.extend_from_slice(&[128 + 8, 0]); // B run 8 * 0
+        bytes.extend_from_slice(&[128 + 8, 130]); // E run 8 * 130
+
+        let hdr = DecodedHdrImage::from_hdr_bytes(&bytes).expect("decode adaptive RLE .hdr");
+        assert_eq!((hdr.width, hdr.height), (8, 2));
+
+        // Check row 0 (all 8 pixels == 50.0, 25.0, 12.5)
+        for x in 0..8 {
+            let idx = x * 4;
+            assert!((hdr.rgba_f32[idx] - 50.0).abs() < 1e-4);
+            assert!((hdr.rgba_f32[idx + 1] - 25.0).abs() < 1e-4);
+            assert!((hdr.rgba_f32[idx + 2] - 12.5).abs() < 1e-4);
+        }
+        // Check row 1 pixel 3: 255 / 64 = 3.984375 > 1.0
+        let r1p3 = (8 + 3) * 4;
+        assert!((hdr.rgba_f32[r1p3] - (255.0 / 64.0)).abs() < 1e-4);
+        assert_eq!(hdr.rgba_f32[r1p3 + 1], 0.0);
+
+        // Verify AssetLibrary loads embedded `asset://` .hdr even when `allow_external_fs == false`
+        let mut embedded = BTreeMap::new();
+        embedded.insert("studio_env".to_string(), bytes);
+        let mut untrusted = AssetLibrary::new(embedded, None, false);
+        let loaded = untrusted
+            .try_load_hdr_image("asset://studio_env")
+            .expect("embedded hdr lookup")
+            .expect("detected via #?RGBE magic");
+        assert_eq!((loaded.width, loaded.height), (8, 2));
+        assert!((loaded.rgba_f32[0] - 50.0).abs() < 1e-4);
+
+        // Fail-closed: untrusted library must refuse external .hdr and external .mp4 / video://
+        assert!(untrusted.load_hdr_image("/etc/hosts").is_err());
+        assert!(untrusted.load_video_frame_uri("/var/tmp/clip.mp4", 0.0).is_err());
+        assert!(untrusted.load_video_frame_uri("video:///var/tmp/clip.mp4", 0.0).is_err());
+    }
 }

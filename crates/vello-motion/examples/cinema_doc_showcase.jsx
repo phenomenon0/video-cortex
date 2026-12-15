@@ -28,6 +28,7 @@ import {
   Transition,
   Look,
   FilterSweep,
+  ProceduralTex,
   cinemaGrade,
   audioTransition,
   interpolate,
@@ -98,6 +99,8 @@ export default function buildCinemaDocShowcase() {
           ambient_strength: 0.28,
           fog_color: "#120D09",
           fog_density: 0.045,
+          env_hdri: ProceduralTex.hdriWorkshop,
+          env_intensity: 1.15,
           camera: {
             position: [
               interpolate([0, 95], [-0.18, 0.14], { easing: Easing.easeInOutCubic }),
@@ -133,6 +136,8 @@ export default function buildCinemaDocShowcase() {
             saturation: 0.96,
             warmth: 0.22,
             chromatic_aberration: 0.12,
+            ssao_strength: 0.48,
+            ssao_radius: 0.28,
           },
           objects: [
             {
@@ -297,6 +302,8 @@ export default function buildCinemaDocShowcase() {
           ambient_strength: 0.24,
           fog_color: "#090708",
           fog_density: 0.055,
+          env_hdri: ProceduralTex.hdriWorkshop,
+          env_intensity: 1.30,
           camera: {
             position: [
               interpolate([0, 95], [-1.35, 1.2], { easing: Easing.easeInOutCubic }),
@@ -328,6 +335,8 @@ export default function buildCinemaDocShowcase() {
             saturation: 1.06,
             warmth: 0.06,
             chromatic_aberration: 0.16,
+            ssao_strength: 0.48,
+            ssao_radius: 0.28,
           },
           objects: [
             {
@@ -359,7 +368,7 @@ export default function buildCinemaDocShowcase() {
                 rotation_deg: [90, 0, interpolate([0, 95], [0, 260])],
               },
               material: {
-                texture: "procedural://brushed_metal",
+                texture: ProceduralTex.radialMetal,
                 color: "#D8E0E8",
                 metallic: 0.92,
                 roughness: 0.24,
@@ -380,9 +389,10 @@ export default function buildCinemaDocShowcase() {
                 rotation_deg: [90, 0, interpolate([0, 95], [0, -540])],
               },
               material: {
+                texture: ProceduralTex.radialMetal,
                 color: "#E8561A",
-                metallic: 0.55,
-                roughness: 0.35,
+                metallic: 0.62,
+                roughness: 0.32,
                 emissive: "#FF3B08",
                 emissive_strength: interpolate([0, 35, 85], [0.55, 1.45, 1.2]),
                 rim_color: "#FFAA44",
@@ -402,7 +412,7 @@ export default function buildCinemaDocShowcase() {
                 rotation_deg: [90, 0, interpolate([0, 95], [0, 180])],
               },
               material: {
-                texture: "procedural://brushed_metal",
+                texture: ProceduralTex.radialMetal,
                 color: "#AEB8C4",
                 metallic: 0.90,
                 roughness: 0.28,
@@ -411,13 +421,14 @@ export default function buildCinemaDocShowcase() {
             {
               id: "clutch_sparks",
               type: "spark_emitter3d",
-              count: 42,
+              count: 48,
               radius: 1.18,
-              speed: 1.85,
+              speed: 1.9,
               streak_length: 0.30,
               seed: 1963,
               transform: { position: [0.0, 0.0, 0.0], rotation_deg: [90, 0, 0] },
               material: {
+                texture: ProceduralTex.sparkStreak,
                 emissive: "#FF7B24",
                 emissive_strength: 4.0,
               },
@@ -501,6 +512,8 @@ export default function buildCinemaDocShowcase() {
           ambient_strength: 0.25,
           fog_color: "#0E0B0A",
           fog_density: 0.04,
+          env_hdri: ProceduralTex.hdriWorkshop,
+          env_intensity: 1.10,
           camera: {
             position: [0.0, 0.12, interpolate([0, 90], [5.8, 4.9], { easing: Easing.easeOutCubic })],
             target: [0.0, 0.12, 0.0],
@@ -528,6 +541,8 @@ export default function buildCinemaDocShowcase() {
             saturation: 0.94,
             warmth: 0.14,
             chromatic_aberration: 0.10,
+            ssao_strength: 0.48,
+            ssao_radius: 0.28,
           },
           objects: [
             {
@@ -617,6 +632,8 @@ export default function buildCinemaDocShowcase() {
           ambient_strength: 0.22,
           fog_color: "#0C0608",
           fog_density: 0.05,
+          env_hdri: ProceduralTex.hdriWorkshop,
+          env_intensity: 1.20,
           camera: {
             position: [
               interpolate([0, 95], [-0.28, 0.28], { easing: Easing.easeInOutCubic }),
@@ -648,6 +665,8 @@ export default function buildCinemaDocShowcase() {
             saturation: 1.08,
             warmth: 0.08,
             chromatic_aberration: 0.14,
+            ssao_strength: 0.48,
+            ssao_radius: 0.28,
           },
           objects: [
             {
@@ -690,7 +709,7 @@ export default function buildCinemaDocShowcase() {
                 rotation_deg: [76, interpolate([0, 95], [-18, 38]), 12],
               },
               material: {
-                texture: "procedural://brushed_metal",
+                texture: ProceduralTex.radialMetal,
                 color: "#E8B968",
                 metallic: 0.92,
                 roughness: 0.24,
@@ -774,6 +793,8 @@ export default function buildCinemaDocShowcase() {
           ambient_strength: 0.28,
           fog_color: "#090A0E",
           fog_density: 0.035,
+          env_hdri: ProceduralTex.hdriWorkshop,
+          env_intensity: 1.25,
           camera: {
             position: [
               0.0,
@@ -806,6 +827,8 @@ export default function buildCinemaDocShowcase() {
             saturation: 1.04,
             warmth: 0.10,
             chromatic_aberration: 0.14,
+            ssao_strength: 0.48,
+            ssao_radius: 0.28,
           },
           objects: [
             {
@@ -821,7 +844,7 @@ export default function buildCinemaDocShowcase() {
                 rotation_deg: [0, 0, interpolate([0, 95], [0, 220])],
               },
               material: {
-                texture: "procedural://brushed_metal",
+                texture: ProceduralTex.radialMetal,
                 color: "#383D46",
                 metallic: 0.90,
                 roughness: 0.25,
@@ -829,6 +852,21 @@ export default function buildCinemaDocShowcase() {
                 emissive_strength: 1.25,
                 rim_color: "#FF6B4A",
                 rim_strength: 1.2,
+              },
+            },
+            {
+              id: "aperture_sparks",
+              type: "spark_emitter3d",
+              count: 36,
+              radius: 1.85,
+              speed: 1.65,
+              streak_length: 0.28,
+              seed: 1964,
+              transform: { position: [0.0, 0.0, 1.35], rotation_deg: [0, 0, 0] },
+              material: {
+                texture: ProceduralTex.sparkStreak,
+                emissive: "#FF6A28",
+                emissive_strength: 3.6,
               },
             },
             {
@@ -855,7 +893,7 @@ export default function buildCinemaDocShowcase() {
                 rotation_deg: [12, 0, interpolate([0, 95], [0, -180])],
               },
               material: {
-                texture: "procedural://brushed_metal",
+                texture: ProceduralTex.radialMetal,
                 color: "#F5C458",
                 metallic: 0.72,
                 roughness: 0.28,

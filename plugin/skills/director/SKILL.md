@@ -10,11 +10,12 @@ Never try to replace After Effects with one monolithic prompt. Direct every film
 ## Required Production Stages
 
 0. **Capability Discovery (MCP + CLI — NEVER fly blind!)**
-   - If the `video-cortex` MCP server (`video-cortex mcp`) is connected, call `vc_catalog`, `vc_curate_moodboard`, `vc_preview_looks`, `vc_voice_cast`, `vc_validate`, `vc_storyboard`, `vc_render`, and `vc_qa` directly (10 coarse studio tools).
+   - If the `video-cortex` MCP server (`video-cortex mcp`) is connected, call `vc_catalog`, `vc_new_project`, `vc_browser_source`, `vc_curate_moodboard`, `vc_preview_looks`, `vc_voice_cast`, `vc_captions`, `vc_validate`, `vc_storyboard`, `vc_render`, and `vc_qa` directly (13 coarse studio tools).
+   - Start a fresh film workspace in one command via `video-cortex new /var/tmp/my-film --title "My Film" --aspect 9:16` (or MCP `vc_new_project`).
    - Via CLI, always run `video-cortex catalog --json` before picking looks, film stocks, transitions, or Foley SFX.
 
 1. **Stage 1: Collaborative Pre-Production Moodboard (BEFORE Writing Scenes!)**
-   - Start every film with a visual Moodboard curating **Style & World**, optional **Character Design**, optional **Set & Prop Design**, and **Reference Videos & Movies** across normal art/photo galleries (`openverse`, `deviantart`, `artstation`, public `pinterest_board` RSS, `cleveland`, `artic`, `wikimedia`, `ia`, YouTube/Vimeo oEmbed, direct OpenGraph URLs, plus `unsplash`/`pexels`/`tmdb` when API keys are set):
+   - Start every film with a visual Moodboard curating **Style & World**, optional **Character Design**, optional **Set & Prop Design**, and **Reference Videos & Movies** across normal art/photo galleries (`openverse`, `deviantart`, `artstation`, `agents_browser` via `Lolaplex/agents-browser` headless Chrome CDP for JS-rendered galleries, public `pinterest_board` RSS, `cleveland`, `artic`, `wikimedia`, `ia`, YouTube/Vimeo oEmbed, direct OpenGraph URLs, plus `unsplash`/`pexels`/`tmdb` when API keys are set):
      ```bash
      python3 plugin/tools/moodboard_curate.py curate \
        --title "My Film" \

@@ -262,4 +262,14 @@ fn upgraded_pbr_procedural_maps_geometry_and_trust_gate_hold() {
         &empty_assets,
         vello_motion::cowrie_bundle::BundleTrust::untrusted(),
     ).expect("procedural:// env_hdri and normal_texture must pass untrusted gate");
+
+    // Untrusted Cowrie trust gate must also block external video:// URIs
+    let hostile_video = serde_json::json!({
+        "nodes": [{ "type": "image", "src": "video:///etc/passwd.mp4" }]
+    });
+    assert!(vello_motion::cowrie_bundle::enforce_bundle_trust_gate(
+        &hostile_video,
+        &empty_assets,
+        vello_motion::cowrie_bundle::BundleTrust::untrusted(),
+    ).is_err());
 }

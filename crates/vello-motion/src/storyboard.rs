@@ -7,12 +7,15 @@
 
 use crate::anim::eval_anim;
 use crate::assets::AssetLibrary;
-use crate::audio::{AudioTransitionSpec, FilterSweepKind, SfxKind};
+use crate::audio::{AudioTransitionSpec, FilterSweepKind, SfxKind, VoiceTrackSpec};
 use crate::catalog::build_engine_catalog;
+use crate::cinema3d::Camera3D;
 use crate::fonts::FontLibrary;
 use crate::gpu::{CinemaSliceSubmission, HeadlessGpu};
 use crate::grade::{AspectMatte, CinemaGradeConfig, FilmGauge, FilmStock, resolve_grade};
-use crate::ir::{AnimValue, ArchiveCredit, SceneMeta};
+use crate::ir::{
+    AnimValue, ArchiveCredit, Easing, InterpolateConfig, Keyframe, Node, NodeKind, SceneMeta,
+};
 use crate::output::write_png_rgba;
 use crate::render::append_frame_scene_with_assets;
 use crate::timeline::{CompiledFilmTimeline, FilmIr, FilmSceneEntry, StaticBackdropCache, TransitionKind};
@@ -78,6 +81,16 @@ pub struct StoryboardSceneEntry {
     pub lut_path: Option<String>,
     pub aspect_matte: Option<AspectMatte>,
     pub audio_transition: Option<AudioTransitionSpec>,
+    #[serde(default)]
+    pub voice_wav: Option<String>,
+    #[serde(default)]
+    pub voice_start_sec: Option<f64>,
+    #[serde(default)]
+    pub kicker: Option<String>,
+    #[serde(default)]
+    pub headline: Option<String>,
+    #[serde(default)]
+    pub subline: Option<String>,
     pub sfx_cues: Vec<StoryboardSfxCue>,
     pub sources: Vec<ArchiveCredit>,
     pub frames: Vec<StoryboardFramePreview>,
@@ -181,6 +194,18 @@ pub struct SceneDirectionOverride {
     pub tape_stop: Option<bool>,
     #[serde(default)]
     pub auto_sfx: Option<bool>,
+    #[serde(default)]
+    pub kicker: Option<String>,
+    #[serde(default)]
+    pub headline: Option<String>,
+    #[serde(default)]
+    pub subline: Option<String>,
+    #[serde(default)]
+    pub cam_yaw_offset_deg: Option<f64>,
+    #[serde(default)]
+    pub cam_pitch_offset_deg: Option<f64>,
+    #[serde(default)]
+    pub cam_zoom_mul: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +250,433 @@ fn sfx_kind_label(kind: &SfxKind) -> String {
         SfxKind::PaperSnap { .. } => "PaperSnap".to_string(),
         SfxKind::SparkCrackle { .. } => "SparkCrackle".to_string(),
     }
+}
+
+fn collect_text_nodes<'a>(nodes: &'a [Node], out: &mut Vec<&'a str>) {
+    for node in nodes {
+        match &node.kind {
+            NodeKind::Text { text, counter, .. } => {
+                if !(counter.is_some() && text.is_empty()) {
+                    out.push(text.as_str());
+                }
+            }
+            NodeKind::FlexBox { children, .. } | NodeKind::Rect { children, .. } => {
+                collect_text_nodes(children, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_text_nodes_mut<'a>(nodes: &'a mut [Node], out: &mut Vec<&'a mut String>) {
+    for node in nodes {
+        match &mut node.kind {
+            NodeKind::Text { text, counter, .. } => {
+                if !(counter.is_some() && text.is_empty()) {
+                    out.push(text);
+                }
+            }
+            NodeKind::FlexBox { children, .. } | NodeKind::Rect { children, .. } => {
+                collect_text_nodes_mut(children, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Extract editable 2D overlay text `(kicker, headline, subline)` from the first 1–3 `NodeKind::Text` nodes.
+pub fn extract_scene_overlay_text(
+    nodes: &[Node],
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut texts = Vec::new();
+    collect_text_nodes(nodes, &mut texts);
+    match texts.as_slice() {
+        [] => (None, None, None),
+        [t0] => (None, Some((*t0).to_string()), None),
+        [t0, t1] => (Some((*t0).to_string()), Some((*t1).to_string()), None),
+        [t0, t1, t2, ..] => (
+            Some((*t0).to_string()),
+            Some((*t1).to_string()),
+            Some((*t2).to_string()),
+        ),
+    }
+}
+
+fn non_empty_override(opt: &Option<String>) -> Option<&str> {
+    opt.as_deref().filter(|s| !s.trim().is_empty())
+}
+
+fn apply_scene_overlay_text(
+    nodes: &mut [Node],
+    kicker: &Option<String>,
+    headline: &Option<String>,
+    subline: &Option<String>,
+) {
+    let k = non_empty_override(kicker);
+    let h = non_empty_override(headline);
+    let s = non_empty_override(subline);
+    if k.is_none() && h.is_none() && s.is_none() {
+        return;
+    }
+    let mut texts = Vec::new();
+    collect_text_nodes_mut(nodes, &mut texts);
+    match texts.len() {
+        0 => {}
+        1 => {
+            if let Some(val) = h.or(k) {
+                *texts[0] = val.to_string();
+            }
+        }
+        2 => {
+            if let Some(val) = k {
+                *texts[0] = val.to_string();
+            }
+            if let Some(val) = h {
+                *texts[1] = val.to_string();
+            }
+        }
+        _ => {
+            if let Some(val) = k {
+                *texts[0] = val.to_string();
+            }
+            if let Some(val) = h {
+                *texts[1] = val.to_string();
+            }
+            if let Some(val) = s {
+                *texts[2] = val.to_string();
+            }
+        }
+    }
+}
+
+/// Spherical orbit of camera `pos` around `target` in right-handed Y-up space.
+/// - `yaw_offset_deg`: azimuth offset around +Y (positive rotates +Z toward +X).
+/// - `pitch_offset_deg`: elevation offset clamped safely within `[-85°, +85°]`.
+/// - `zoom_mul`: framing magnification (`> 1.0` pushes closer via `r / zoom_mul`, `< 1.0` pulls wider).
+pub fn orbit_camera_point(
+    pos: [f64; 3],
+    target: [f64; 3],
+    yaw_offset_deg: f64,
+    pitch_offset_deg: f64,
+    zoom_mul: f64,
+) -> [f64; 3] {
+    let dx = pos[0] - target[0];
+    let dy = pos[1] - target[1];
+    let dz = pos[2] - target[2];
+    let r = (dx * dx + dy * dy + dz * dz).sqrt();
+    if !r.is_finite() || r < 1e-6 {
+        return pos;
+    }
+    let r_xz = (dx * dx + dz * dz).sqrt();
+    let yaw = dx.atan2(dz);
+    let pitch = dy.atan2(r_xz);
+
+    let yaw_rad = if yaw_offset_deg.is_finite() {
+        yaw_offset_deg.clamp(-180.0, 180.0).to_radians()
+    } else {
+        0.0
+    };
+    let pitch_rad = if pitch_offset_deg.is_finite() {
+        pitch_offset_deg.clamp(-80.0, 80.0).to_radians()
+    } else {
+        0.0
+    };
+    let zoom = if zoom_mul.is_finite() && zoom_mul > 0.0 {
+        zoom_mul.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+
+    let max_pitch = 85.0_f64.to_radians();
+    let new_yaw = yaw + yaw_rad;
+    let new_pitch = (pitch + pitch_rad).clamp(-max_pitch, max_pitch);
+    let new_r = (r / zoom).max(0.15);
+
+    let new_r_xz = new_r * new_pitch.cos();
+    [
+        target[0] + new_r_xz * new_yaw.sin(),
+        target[1] + new_r * new_pitch.sin(),
+        target[2] + new_r_xz * new_yaw.cos(),
+    ]
+}
+
+fn eval_vec3(track: &[AnimValue; 3], frame: f64, fps: f64) -> [f64; 3] {
+    [
+        eval_anim(&track[0], frame, fps),
+        eval_anim(&track[1], frame, fps),
+        eval_anim(&track[2], frame, fps),
+    ]
+}
+
+fn dedup_sorted_frames(frames: &mut Vec<f64>) {
+    frames.retain(|f| f.is_finite());
+    frames.sort_by(f64::total_cmp);
+    let mut out: Vec<f64> = Vec::with_capacity(frames.len());
+    for f in frames.drain(..) {
+        if out.last().is_none_or(|&prev| (f - prev).abs() > 1e-5) {
+            out.push(f);
+        }
+    }
+    *frames = out;
+}
+
+fn keyframe_easing_at(val: &AnimValue, frame: f64) -> Easing {
+    match val {
+        AnimValue::Keyframes { keyframes } => {
+            if let Some(exact) = keyframes.iter().find(|k| (k.frame - frame).abs() <= 1e-5) {
+                return exact.easing;
+            }
+            keyframes
+                .iter()
+                .rev()
+                .find(|k| k.frame <= frame)
+                .or_else(|| keyframes.first())
+                .map(|k| k.easing)
+                .unwrap_or(Easing::Linear)
+        }
+        AnimValue::Interpolate(cfg) => cfg.easing,
+        _ => Easing::Linear,
+    }
+}
+
+fn apply_camera_orbit_offset(
+    cam: &mut Camera3D,
+    yaw_offset_deg: f64,
+    pitch_offset_deg: f64,
+    zoom_mul: f64,
+    duration_frames: u32,
+    fps: f64,
+) {
+    let yaw = if yaw_offset_deg.is_finite() { yaw_offset_deg } else { 0.0 };
+    let pitch = if pitch_offset_deg.is_finite() { pitch_offset_deg } else { 0.0 };
+    let zoom = if zoom_mul.is_finite() && zoom_mul > 0.0 {
+        zoom_mul
+    } else {
+        1.0
+    };
+    if yaw.abs() < 1e-6 && pitch.abs() < 1e-6 && (zoom - 1.0).abs() < 1e-6 {
+        return;
+    }
+
+    let dur_f = duration_frames.max(1) as f64;
+
+    // Case 1: All three camera position channels are Constant.
+    if let [AnimValue::Constant(px), AnimValue::Constant(py), AnimValue::Constant(pz)] =
+        cam.position
+    {
+        let tgt = eval_vec3(&cam.target, dur_f * 0.5, fps);
+        let np = orbit_camera_point([px, py, pz], tgt, yaw, pitch, zoom);
+        cam.position = [
+            AnimValue::Constant(np[0]),
+            AnimValue::Constant(np[1]),
+            AnimValue::Constant(np[2]),
+        ];
+        return;
+    }
+
+    // Case 2: All channels are Spring or Constant (at least one Spring).
+    let all_spring_or_const = cam
+        .position
+        .iter()
+        .all(|v| matches!(v, AnimValue::Spring { .. } | AnimValue::Constant(_)));
+    if all_spring_or_const {
+        if let Some(template) = cam.position.iter().find_map(|v| match v {
+            AnimValue::Spring { spring } => Some(spring.clone()),
+            _ => None,
+        }) {
+            let p0 = [
+                match &cam.position[0] {
+                    AnimValue::Spring { spring } => spring.from,
+                    AnimValue::Constant(v) => *v,
+                    _ => 0.0,
+                },
+                match &cam.position[1] {
+                    AnimValue::Spring { spring } => spring.from,
+                    AnimValue::Constant(v) => *v,
+                    _ => 0.0,
+                },
+                match &cam.position[2] {
+                    AnimValue::Spring { spring } => spring.from,
+                    AnimValue::Constant(v) => *v,
+                    _ => 0.0,
+                },
+            ];
+            let p1 = [
+                match &cam.position[0] {
+                    AnimValue::Spring { spring } => spring.to,
+                    AnimValue::Constant(v) => *v,
+                    _ => 0.0,
+                },
+                match &cam.position[1] {
+                    AnimValue::Spring { spring } => spring.to,
+                    AnimValue::Constant(v) => *v,
+                    _ => 0.0,
+                },
+                match &cam.position[2] {
+                    AnimValue::Spring { spring } => spring.to,
+                    AnimValue::Constant(v) => *v,
+                    _ => 0.0,
+                },
+            ];
+            let t0 = eval_vec3(&cam.target, template.start_frame, fps);
+            let t1 = eval_vec3(&cam.target, dur_f, fps);
+            let n0 = orbit_camera_point(p0, t0, yaw, pitch, zoom);
+            let n1 = orbit_camera_point(p1, t1, yaw, pitch, zoom);
+            for i in 0..3 {
+                match &mut cam.position[i] {
+                    AnimValue::Spring { spring } => {
+                        spring.from = n0[i];
+                        spring.to = n1[i];
+                    }
+                    AnimValue::Constant(_) => {
+                        if (n0[i] - n1[i]).abs() < 1e-6 {
+                            cam.position[i] = AnimValue::Constant(n0[i]);
+                        } else {
+                            let mut sp = template.clone();
+                            sp.from = n0[i];
+                            sp.to = n1[i];
+                            cam.position[i] = AnimValue::Spring { spring: sp };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+    }
+
+    // Case 3: All channels are Interpolate or Constant (at least one Interpolate).
+    let all_interp_or_const = cam
+        .position
+        .iter()
+        .all(|v| matches!(v, AnimValue::Interpolate(_) | AnimValue::Constant(_)));
+    if all_interp_or_const {
+        let mut frames = Vec::new();
+        let mut default_easing = Easing::Linear;
+        let mut default_clamp = true;
+        for v in &cam.position {
+            if let AnimValue::Interpolate(cfg) = v {
+                frames.extend_from_slice(&cfg.input);
+                default_easing = cfg.easing;
+                default_clamp = cfg.clamp;
+            }
+        }
+        dedup_sorted_frames(&mut frames);
+        if frames.is_empty() {
+            frames = vec![0.0, dur_f];
+        }
+        let samples: Vec<[f64; 3]> = frames
+            .iter()
+            .map(|&f| {
+                let p = eval_vec3(&cam.position, f, fps);
+                let t = eval_vec3(&cam.target, f, fps);
+                orbit_camera_point(p, t, yaw, pitch, zoom)
+            })
+            .collect();
+        for i in 0..3 {
+            let (easing, clamp, was_const) = match &cam.position[i] {
+                AnimValue::Interpolate(cfg) => (cfg.easing, cfg.clamp, false),
+                _ => (default_easing, default_clamp, true),
+            };
+            let output: Vec<f64> = samples.iter().map(|s| s[i]).collect();
+            if was_const && output.iter().all(|&v| (v - output[0]).abs() < 1e-6) {
+                cam.position[i] = AnimValue::Constant(output[0]);
+            } else {
+                cam.position[i] = AnimValue::Interpolate(InterpolateConfig {
+                    input: frames.clone(),
+                    output,
+                    easing,
+                    clamp,
+                });
+            }
+        }
+        return;
+    }
+
+    // Case 4: Keyframes (and mixed tracks) — preserve exact keyframe timestamps and easings.
+    let mut frames = Vec::new();
+    for v in &cam.position {
+        match v {
+            AnimValue::Keyframes { keyframes } => {
+                frames.extend(keyframes.iter().map(|k| k.frame));
+            }
+            AnimValue::Interpolate(cfg) => {
+                frames.extend_from_slice(&cfg.input);
+            }
+            _ => {}
+        }
+    }
+    dedup_sorted_frames(&mut frames);
+    if frames.is_empty() {
+        frames = vec![0.0, dur_f];
+    }
+    let samples: Vec<[f64; 3]> = frames
+        .iter()
+        .map(|&f| {
+            let p = eval_vec3(&cam.position, f, fps);
+            let t = eval_vec3(&cam.target, f, fps);
+            orbit_camera_point(p, t, yaw, pitch, zoom)
+        })
+        .collect();
+    let orig_pos = cam.position.clone();
+    for i in 0..3 {
+        let was_const = matches!(orig_pos[i], AnimValue::Constant(_));
+        let all_equal = samples.iter().all(|s| (s[i] - samples[0][i]).abs() < 1e-6);
+        if was_const && all_equal {
+            cam.position[i] = AnimValue::Constant(samples[0][i]);
+        } else {
+            let keyframes: Vec<Keyframe> = frames
+                .iter()
+                .zip(samples.iter())
+                .map(|(&f, s)| Keyframe {
+                    frame: f,
+                    value: s[i],
+                    easing: keyframe_easing_at(&orig_pos[i], f),
+                })
+                .collect();
+            cam.position[i] = AnimValue::Keyframes { keyframes };
+        }
+    }
+}
+
+fn match_scene_voice_track<'a>(
+    tracks: &'a [VoiceTrackSpec],
+    scene_idx: usize,
+    scene_count: usize,
+    scene_id: &str,
+    start_sec: f64,
+    end_sec: f64,
+) -> Option<&'a VoiceTrackSpec> {
+    if tracks.is_empty() {
+        return None;
+    }
+    // 1. Filename stem match against scene id
+    if let Some(vt) = tracks.iter().find(|vt| {
+        Path::new(&vt.wav)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(scene_id))
+    }) {
+        return Some(vt);
+    }
+    // 2. Start time overlapping scene window (preferring closest to scene start_sec)
+    let mut in_window: Vec<&VoiceTrackSpec> = tracks
+        .iter()
+        .filter(|vt| vt.start_sec >= start_sec - 0.25 && vt.start_sec < end_sec - 0.05)
+        .collect();
+    if !in_window.is_empty() {
+        in_window.sort_by(|a, b| {
+            (a.start_sec - start_sec)
+                .abs()
+                .total_cmp(&(b.start_sec - start_sec).abs())
+        });
+        return Some(in_window[0]);
+    }
+    // 3. 1-to-1 positional fallback when voice track count matches scene count
+    if tracks.len() == scene_count {
+        return tracks.get(scene_idx);
+    }
+    None
 }
 
 /// Apply storyboard `DirectionOverrides` cleanly onto a `FilmIr` (reordering, dropping cut scenes if requested,
@@ -289,6 +741,9 @@ pub fn apply_direction_to_film(
                 meta.narration = narr.clone();
             }
 
+            // Apply editable 2D overlay typography overrides (`kicker`, `headline`, `subline`)
+            apply_scene_overlay_text(&mut entry.scene.nodes, &ov.kicker, &ov.headline, &ov.subline);
+
             if let Some(ref mut cin) = entry.scene.cinema {
                 if let Some(v) = ov.fov_deg
                     && v.is_finite()
@@ -304,6 +759,19 @@ pub fn apply_direction_to_film(
                     && v.is_finite()
                 {
                     cin.camera.aperture = AnimValue::Constant(v.clamp(0.0, 1.0));
+                }
+                if ov.cam_yaw_offset_deg.is_some()
+                    || ov.cam_pitch_offset_deg.is_some()
+                    || ov.cam_zoom_mul.is_some()
+                {
+                    apply_camera_orbit_offset(
+                        &mut cin.camera,
+                        ov.cam_yaw_offset_deg.unwrap_or(0.0),
+                        ov.cam_pitch_offset_deg.unwrap_or(0.0),
+                        ov.cam_zoom_mul.unwrap_or(1.0),
+                        entry.scene.canvas.duration_frames,
+                        entry.scene.canvas.fps.max(1) as f64,
+                    );
                 }
                 if let Some(v) = ov.warmth
                     && v.is_finite()
@@ -594,8 +1062,10 @@ pub fn generate_storyboard(
         let dur_sec = (span.duration_frames as f64) / (fps as f64);
         let end_sec = start_sec + dur_sec;
 
-        // Collect audio SFX cues overlapping this scene
+        // Collect audio SFX cues overlapping this scene & matching voice track
         let mut sfx_cues = Vec::new();
+        let mut voice_wav: Option<String> = None;
+        let mut voice_start_sec: Option<f64> = None;
         if let Some(amap) = &film.audio_map {
             for ev in &amap.sfx {
                 if ev.time_sec >= start_sec - 0.05 && ev.time_sec < end_sec {
@@ -607,7 +1077,19 @@ pub fn generate_storyboard(
                     });
                 }
             }
+            if let Some(vt) = match_scene_voice_track(
+                &amap.voice_tracks,
+                idx,
+                film.scenes.len(),
+                &entry.id,
+                start_sec,
+                end_sec,
+            ) {
+                voice_wav = Some(vt.wav.clone());
+                voice_start_sec = Some(vt.start_sec);
+            }
         }
+        let (kicker, headline, subline) = extract_scene_overlay_text(&entry.scene.nodes);
 
         let mid_f = (span.duration_frames as f64) * 0.5;
         let (has_cinema, fov, focus, ap, warmth, grain, vig, bloom) =
@@ -678,6 +1160,11 @@ pub fn generate_storyboard(
             lut_path: resolved_grade_opt.as_ref().and_then(|r| r.lut_path.clone()),
             aspect_matte: resolved_grade_opt.as_ref().map(|r| r.aspect_matte),
             audio_transition: entry.audio_transition.clone(),
+            voice_wav,
+            voice_start_sec,
+            kicker,
+            headline,
+            subline,
             sfx_cues,
             sources: meta.sources,
             frames: frame_previews,
@@ -914,5 +1401,266 @@ mod tests {
         assert_eq!(eval_anim(&cin.camera.fov_deg, 0.0, 30.0), 36.0);
         assert_eq!(eval_anim(&cin.camera.focus_distance, 0.0, 30.0), 3.2);
         assert_eq!(eval_anim(&cin.camera.aperture, 0.0, 30.0), 0.65);
+    }
+
+    #[test]
+    fn extract_and_apply_overlay_text_overrides() {
+        let mk_text = |s: &str| Node {
+            id: None,
+            style: Default::default(),
+            transform: Default::default(),
+            opacity: AnimValue::Constant(1.0),
+            visible_range: None,
+            clip_overflow: false,
+            kind: NodeKind::Text {
+                text: s.to_string(),
+                counter: None,
+                font_family: "sans".to_string(),
+                font_weight: Default::default(),
+                italic: false,
+                font_size: 32.0,
+                line_height: None,
+                letter_spacing: 0.0,
+                color: ColorTrack::Static("#FFFFFF".to_string()),
+                align: Default::default(),
+                reveal: None,
+            },
+        };
+        let nested_root = Node {
+            id: None,
+            style: Default::default(),
+            transform: Default::default(),
+            opacity: AnimValue::Constant(1.0),
+            visible_range: None,
+            clip_overflow: false,
+            kind: NodeKind::FlexBox {
+                fill: None,
+                gradient: None,
+                stroke: None,
+                stroke_width: 0.0,
+                border_radius: 0.0,
+                shadow: None,
+                children: vec![
+                    mk_text("1963 · MODENA"),
+                    mk_text("ORIGINAL HEADLINE"),
+                    Node {
+                        id: None,
+                        style: Default::default(),
+                        transform: Default::default(),
+                        opacity: AnimValue::Constant(1.0),
+                        visible_range: None,
+                        clip_overflow: false,
+                        kind: NodeKind::Rect {
+                            fill: None,
+                            gradient: None,
+                            stroke: None,
+                            stroke_width: 0.0,
+                            border_radius: 0.0,
+                            dash_array: Vec::new(),
+                            shadow: None,
+                            children: vec![mk_text("ORIGINAL SUBLINE")],
+                        },
+                    },
+                ],
+            },
+        };
+
+        let (k, h, s) = extract_scene_overlay_text(std::slice::from_ref(&nested_root));
+        assert_eq!(k.as_deref(), Some("1963 · MODENA"));
+        assert_eq!(h.as_deref(), Some("ORIGINAL HEADLINE"));
+        assert_eq!(s.as_deref(), Some("ORIGINAL SUBLINE"));
+
+        let film = FilmIr {
+            version: 1,
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            audio_path: None,
+            audio_map: None,
+            grade: None,
+            scenes: vec![FilmSceneEntry {
+                id: "s01".to_string(),
+                overlap_prev_frames: 0,
+                transition: TransitionKind::Cut,
+                audio_transition: None,
+                scene: SceneIr {
+                    version: 1,
+                    canvas: CanvasConfig {
+                        width: 1080,
+                        height: 1920,
+                        fps: 30,
+                        duration_frames: 60,
+                        bg_color: ColorTrack::Static("#000000".to_string()),
+                    },
+                    fonts: HashMap::new(),
+                    meta: None,
+                    cinema: None,
+                    grade: None,
+                    backdrops: Vec::new(),
+                    nodes: vec![nested_root],
+                },
+            }],
+        };
+
+        let dir = DirectionOverrides {
+            version: 1,
+            film_title: None,
+            scene_order: Vec::new(),
+            scenes: vec![SceneDirectionOverride {
+                id: "s01".to_string(),
+                kicker: Some("1963 · SANT'AGATA".to_string()),
+                headline: Some("   ".to_string()), // blank should preserve original
+                subline: Some("UPDATED LOWER THIRD".to_string()),
+                ..SceneDirectionOverride::default()
+            }],
+        };
+        let updated = apply_direction_to_film(&film, &dir, false);
+        let (uk, uh, us) = extract_scene_overlay_text(&updated.scenes[0].scene.nodes);
+        assert_eq!(uk.as_deref(), Some("1963 · SANT'AGATA"));
+        assert_eq!(uh.as_deref(), Some("ORIGINAL HEADLINE"));
+        assert_eq!(us.as_deref(), Some("UPDATED LOWER THIRD"));
+    }
+
+    #[test]
+    fn apply_direction_camera_orbit_preserves_keyframes_and_spherical_math() {
+        // 1. Exact constant spherical orbit checks
+        let p_yaw = orbit_camera_point([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], 90.0, 0.0, 1.0);
+        assert!((p_yaw[0] - 5.0).abs() < 1e-6);
+        assert!(p_yaw[1].abs() < 1e-6);
+        assert!(p_yaw[2].abs() < 1e-6);
+
+        let p_pitch = orbit_camera_point([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], 0.0, 30.0, 1.0);
+        assert!(p_pitch[0].abs() < 1e-6);
+        assert!((p_pitch[1] - 2.5).abs() < 1e-6);
+        assert!((p_pitch[2] - 5.0 * 30.0_f64.to_radians().cos()).abs() < 1e-6);
+
+        let p_zoom = orbit_camera_point([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], 0.0, 0.0, 2.0);
+        assert!((p_zoom[2] - 2.5).abs() < 1e-6);
+
+        // 2. Keyframe animation preservation under orbit + pitch + zoom around moving target
+        let mut cin = CinemaConfig::default();
+        cin.camera.position = [
+            AnimValue::Keyframes {
+                keyframes: vec![
+                    Keyframe { frame: 0.0, value: 0.0, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: 60.0, value: 2.0, easing: Easing::EaseInOutCubic },
+                ],
+            },
+            AnimValue::Constant(1.0),
+            AnimValue::Keyframes {
+                keyframes: vec![
+                    Keyframe { frame: 0.0, value: 4.0, easing: Easing::EaseInOutCubic },
+                    Keyframe { frame: 60.0, value: 4.0, easing: Easing::EaseInOutCubic },
+                ],
+            },
+        ];
+        cin.camera.target = [
+            AnimValue::Constant(0.0),
+            AnimValue::Constant(1.0),
+            AnimValue::Constant(0.0),
+        ];
+
+        let film = FilmIr {
+            version: 1,
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            audio_path: None,
+            audio_map: None,
+            grade: None,
+            scenes: vec![FilmSceneEntry {
+                id: "s_cam".to_string(),
+                overlap_prev_frames: 0,
+                transition: TransitionKind::Cut,
+                audio_transition: None,
+                scene: SceneIr {
+                    version: 1,
+                    canvas: CanvasConfig {
+                        width: 1080,
+                        height: 1920,
+                        fps: 30,
+                        duration_frames: 60,
+                        bg_color: ColorTrack::Static("#000000".to_string()),
+                    },
+                    fonts: HashMap::new(),
+                    meta: None,
+                    cinema: Some(cin),
+                    grade: None,
+                    backdrops: Vec::new(),
+                    nodes: Vec::new(),
+                },
+            }],
+        };
+
+        let dir = DirectionOverrides {
+            version: 1,
+            film_title: None,
+            scene_order: Vec::new(),
+            scenes: vec![SceneDirectionOverride {
+                id: "s_cam".to_string(),
+                cam_yaw_offset_deg: Some(45.0),
+                cam_pitch_offset_deg: Some(15.0),
+                cam_zoom_mul: Some(1.25),
+                ..SceneDirectionOverride::default()
+            }],
+        };
+        let updated = apply_direction_to_film(&film, &dir, false);
+        let ucam = &updated.scenes[0].scene.cinema.as_ref().unwrap().camera;
+
+        // X and Z must remain Keyframes with preserved EaseInOutCubic easing
+        match &ucam.position[0] {
+            AnimValue::Keyframes { keyframes } => {
+                assert_eq!(keyframes.len(), 2);
+                assert_eq!(keyframes[0].frame, 0.0);
+                assert_eq!(keyframes[1].frame, 60.0);
+                assert_eq!(keyframes[0].easing, Easing::EaseInOutCubic);
+            }
+            other => panic!("Expected Keyframes on X, got {other:?}"),
+        }
+
+        // Verify frame 0 radius shrunk by 1.25x and elevated by +15 deg around target (0, 1, 0)
+        let f0 = eval_vec3(&ucam.position, 0.0, 30.0);
+        let r0 = ((f0[0]).powi(2) + (f0[1] - 1.0).powi(2) + (f0[2]).powi(2)).sqrt();
+        assert!((r0 - (4.0 / 1.25)).abs() < 1e-5, "r0={r0}");
+        assert!(f0[1] > 1.0 + 0.5, "expected elevated Y, got {}", f0[1]);
+
+        // Verify frame 60 also remained animated (distinct from frame 0) and scaled by 1.25x
+        let f60 = eval_vec3(&ucam.position, 60.0, 30.0);
+        let orig_r60 = (2.0_f64.powi(2) + 4.0_f64.powi(2)).sqrt();
+        let r60 = ((f60[0]).powi(2) + (f60[1] - 1.0).powi(2) + (f60[2]).powi(2)).sqrt();
+        assert!((r60 - (orig_r60 / 1.25)).abs() < 1e-5, "r60={r60}");
+        assert!((f60[0] - f0[0]).abs() > 0.2 || (f60[2] - f0[2]).abs() > 0.2);
+    }
+
+    #[test]
+    fn match_voice_track_matches_stem_window_and_index() {
+        let tracks = vec![
+            VoiceTrackSpec {
+                wav: "/tmp/voice/clips/s01_intro.wav".to_string(),
+                start_sec: 0.15,
+                gain: 1.0,
+                pan: 0.0,
+                speaker: Some("narrator".to_string()),
+                profile: Default::default(),
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
+                fade_curve: Default::default(),
+            },
+            VoiceTrackSpec {
+                wav: "/tmp/voice/clips/custom_clip.wav".to_string(),
+                start_sec: 5.2,
+                gain: 1.0,
+                pan: 0.0,
+                speaker: Some("narrator".to_string()),
+                profile: Default::default(),
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
+                fade_curve: Default::default(),
+            },
+        ];
+        let m0 = match_scene_voice_track(&tracks, 0, 2, "s01_intro", 0.0, 5.0).unwrap();
+        assert!(m0.wav.ends_with("s01_intro.wav"));
+        let m1 = match_scene_voice_track(&tracks, 1, 2, "s02_body", 5.0, 10.0).unwrap();
+        assert!(m1.wav.ends_with("custom_clip.wav"));
     }
 }

@@ -1,9 +1,10 @@
 //! Native Zero-Dependency Stdio MCP (Model Context Protocol, JSON-RPC 2.0) Server.
 //!
-//! Exposes 10 coarse, high-leverage Video Cortex studio tools directly in any MCP-capable
+//! Exposes 13 coarse, high-leverage Video Cortex studio tools directly in any MCP-capable
 //! agent's tool schema (`video-cortex mcp`) — eliminating blind CLI flag guessing while
 //! staying lightweight, self-describing, and 100% backed by the canonical Rust engine.
 
+use crate::captions::{CaptionConfig, CaptionStyle, apply_word_captions_to_film};
 use crate::catalog::{
     build_engine_catalog, pick_film_scene_for_preview, render_look_specimen_from_image,
     render_look_specimen_sheet,
@@ -12,6 +13,7 @@ use crate::fonts::FontLibrary;
 use crate::grade::validate_grade_and_lut;
 use crate::layout::compute_scene_layout_with_assets;
 use crate::output::VideoEncoder;
+use crate::scaffold::{ScaffoldConfig, scaffold_project};
 use crate::storyboard::{
     StoryboardConfig, apply_direction_to_film, generate_storyboard, load_direction_overrides,
     wrap_scene_as_film,
@@ -193,6 +195,50 @@ fn tool_definitions() -> Value {
                     "placeholder": { "type": "boolean", "description": "Use fast synthetic timing stems instead of GPU weights" },
                     "dry_run": { "type": "boolean", "description": "Estimate timeline only without writing WAV files" },
                     "seed": { "type": "integer", "description": "Base PRNG seed (default 1963)" }
+                }
+            }
+        },
+        {
+            "name": "vc_new_project",
+            "description": "Bootstrap a complete ready-to-direct Video Cortex film workspace (cast_script.json, film.jsx, film.json with 4x MSAA PBR + HDRI + SSAO + Kodak 500T, assets/, moodboard/, storyboard/, README.md).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["out_dir", "title"],
+                "properties": {
+                    "out_dir": { "type": "string", "description": "Directory to scaffold the new project into" },
+                    "title": { "type": "string", "description": "Film / project title" },
+                    "aspect": { "type": "string", "enum": ["9:16", "16:9", "1:1"], "description": "Canvas aspect ratio (default 9:16)" },
+                    "fps": { "type": "integer", "description": "Frame rate (default 30)" }
+                }
+            }
+        },
+        {
+            "name": "vc_captions",
+            "description": "Burn animated word-synced documentary captions (editorial_karaoke, minimal_subtitle, or cinema_lower_third) from timeline.json directly into a FilmIr JSON.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ir_path", "timeline_path", "out_ir"],
+                "properties": {
+                    "ir_path": { "type": "string", "description": "Input FilmIr JSON or .cowrie path" },
+                    "timeline_path": { "type": "string", "description": "Path to voice_cast.py / Whisper timeline.json" },
+                    "out_ir": { "type": "string", "description": "Output captioned FilmIr JSON path" },
+                    "style": { "type": "string", "enum": ["editorial_karaoke", "minimal_subtitle", "cinema_lower_third"] },
+                    "max_words": { "type": "integer", "description": "Max words per caption chunk (default 4)" },
+                    "font_size": { "type": "number", "description": "Optional font size override in pixels" }
+                }
+            }
+        },
+        {
+            "name": "vc_browser_source",
+            "description": "Source visual references, JS-rendered gallery images, and clean editorial research via Lolaplex/agents-browser (zero-Node headless Chrome CDP; never bypasses CAPTCHAs or login walls).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["doctor", "search", "scrape-gallery", "read-url"] },
+                    "query": { "type": "string", "description": "Search query (when action='search')" },
+                    "url": { "type": "string", "description": "Target gallery or article URL (when action='scrape-gallery' or 'read-url')" },
+                    "limit": { "type": "integer", "description": "Max image/page results (default 6)" }
                 }
             }
         }
@@ -578,6 +624,121 @@ fn handle_tool_call(name: &str, args: &Value) -> Result<Value> {
             let stdout = run_python_tool("voice_cast.py", &cli)?;
             Ok(serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout })))
         }
+        "vc_new_project" => {
+            let out_dir = PathBuf::from(
+                args.get("out_dir")
+                    .and_then(|v| v.as_str())
+                    .context("Missing `out_dir`")?,
+            );
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .context("Missing `title`")?
+                .to_string();
+            let aspect = args
+                .get("aspect")
+                .and_then(|v| v.as_str())
+                .unwrap_or("9:16")
+                .to_string();
+            let fps = args.get("fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+            let rep = scaffold_project(&ScaffoldConfig {
+                out_dir,
+                title,
+                aspect,
+                fps,
+            })?;
+            Ok(json!({
+                "ok": true,
+                "project_dir": rep.project_dir.display().to_string(),
+                "created_files": rep.created_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
+            }))
+        }
+        "vc_captions" => {
+            let ir_path = PathBuf::from(
+                args.get("ir_path")
+                    .and_then(|v| v.as_str())
+                    .context("Missing `ir_path`")?,
+            );
+            let timeline_path = PathBuf::from(
+                args.get("timeline_path")
+                    .and_then(|v| v.as_str())
+                    .context("Missing `timeline_path`")?,
+            );
+            let out_ir = PathBuf::from(
+                args.get("out_ir")
+                    .and_then(|v| v.as_str())
+                    .context("Missing `out_ir`")?,
+            );
+            let loaded = load_input_ir(&ir_path)?;
+            let mut film = match loaded {
+                LoadedInput::Film { ir: f, .. } => f,
+                LoadedInput::Scene { ir: s, .. } => wrap_scene_as_film(&s),
+            };
+            let tl_text = std::fs::read_to_string(&timeline_path)?;
+            let mut cfg = CaptionConfig::default();
+            if let Some(st) = args.get("style").and_then(|v| v.as_str()) {
+                cfg.style = CaptionStyle::from_str_loose(st).with_context(|| {
+                    format!("Unknown caption style `{st}` (expected editorial_karaoke, minimal_subtitle, cinema_lower_third)")
+                })?;
+            }
+            if let Some(mw) = args.get("max_words").and_then(|v| v.as_u64()) {
+                cfg.max_words_per_chunk = (mw as usize).clamp(1, 12);
+            }
+            if let Some(fs) = args.get("font_size").and_then(|v| v.as_f64()) {
+                cfg.font_size = fs;
+            }
+            let chunks = apply_word_captions_to_film(&mut film, &tl_text, &cfg)?;
+            if let Some(parent) = out_ir.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out_ir, serde_json::to_string_pretty(&film)? + "\n")?;
+            Ok(json!({
+                "ok": true,
+                "style": cfg.style.as_str(),
+                "caption_chunks": chunks,
+                "out_ir": out_ir.display().to_string()
+            }))
+        }
+        "vc_browser_source" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("Missing `action`")?;
+            let mut cli = vec![action.to_string()];
+            match action {
+                "doctor" => {}
+                "search" => {
+                    let q = args
+                        .get("query")
+                        .and_then(|v| v.as_str())
+                        .context("Missing `query` for action='search'")?;
+                    cli.push(q.to_string());
+                    if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
+                        cli.push("--limit".to_string());
+                        cli.push(lim.to_string());
+                    }
+                }
+                "scrape-gallery" | "read-url" => {
+                    let u = args
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .context("Missing `url`")?;
+                    cli.push(u.to_string());
+                    if action == "scrape-gallery"
+                        && let Some(lim) = args.get("limit").and_then(|v| v.as_u64())
+                    {
+                        cli.push("--limit".to_string());
+                        cli.push(lim.to_string());
+                    }
+                }
+                other => bail!("Unsupported vc_browser_source action `{other}`"),
+            }
+            cli.push("--json".to_string());
+            let stdout = run_python_tool("browser_source.py", &cli)?;
+            Ok(serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout })))
+        }
         other => bail!("Unknown Video Cortex MCP tool `{other}`"),
     }
 }
@@ -706,7 +867,7 @@ mod tests {
         let list = handle_mcp_request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
             .expect("tools/list response");
         let tools = list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 13);
 
         let call = handle_mcp_request(&json!({
             "jsonrpc": "2.0",

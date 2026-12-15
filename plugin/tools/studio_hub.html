@@ -322,7 +322,8 @@
             <h1 class="page-title" id="hub-title">Video Cortex — Production Studio</h1>
             <div class="meta-row" id="hub-meta"></div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="captions-btn" style="display:none;">Burn Word Captions</button>
             <button type="button" class="btn-primary" id="render-btn">Render Film on GPU</button>
           </div>
         </div>
@@ -526,6 +527,8 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
 
     if (p.moodboard_url) document.getElementById("link-mb").href = p.moodboard_url;
     if (p.storyboard_url) document.getElementById("link-sb").href = p.storyboard_url;
+    const capBtn = document.getElementById("captions-btn");
+    if (capBtn) capBtn.style.display = p.has_voice_timeline ? "inline-flex" : "none";
 
     const qaPill = document.getElementById("qa-pill");
     if (p.qa && p.qa.decode_ok) {
@@ -601,6 +604,36 @@ window.__STUDIO_PROJECT__ = __STUDIO_PROJECT_JSON__;
       }
     } catch (_) {}
   }
+
+  document.getElementById("captions-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("captions-btn");
+    const txt = document.getElementById("render-status-text");
+    btn.disabled = true;
+    btn.textContent = "Generating Captions...";
+    try {
+      const res = await fetch("/api/storyboard/generate-captions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ style: "editorial_karaoke" }),
+      });
+      const out = await res.json();
+      if (res.ok && out.ok) {
+        if (txt) txt.textContent = out.message || "Word captions processed.";
+        toast(out.applied ? "Word captions burned into directed_film.json" : (out.message || "Captions timeline ready"));
+        if (out.applied) {
+          const pr = await fetch("/api/project");
+          if (pr.ok) renderProject(await pr.json());
+        }
+      } else {
+        toast("Caption generation failed: " + (out.error || res.statusText));
+      }
+    } catch (_) {
+      toast("Studio server unreachable");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Burn Word Captions";
+    }
+  });
 
   document.getElementById("render-btn").addEventListener("click", async () => {
     const btn = document.getElementById("render-btn");

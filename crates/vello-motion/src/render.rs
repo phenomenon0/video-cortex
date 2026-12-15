@@ -797,12 +797,27 @@ fn render_node(
             polaroid,
             caption,
             sepia,
+            video_start_sec,
+            video_speed,
+            video_loop,
         } => {
             let Some(lib) = assets.as_deref_mut() else {
                 return Ok(());
             };
             let sepia_amt = eval_anim(sepia, frame, fps).clamp(0.0, 1.0) as f32;
-            let decoded = lib.load_image_sepia(src, sepia_amt)?;
+            let decoded = if crate::video_clip::is_video_uri(src) {
+                let scene_time_sec = frame / fps.max(1.0);
+                lib.load_video_frame_sepia(
+                    src,
+                    scene_time_sec,
+                    *video_start_sec,
+                    *video_speed,
+                    *video_loop,
+                    sepia_amt,
+                )?
+            } else {
+                lib.load_image_sepia(src, sepia_amt)?
+            };
             let img_data = &decoded.peniko;
 
             // Optional drop shadow behind outer plate

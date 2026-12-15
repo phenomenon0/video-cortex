@@ -4,17 +4,24 @@ archive_fetch.py — Verified public-domain / Creative Commons archive search, d
 attribution manifest, and alpha cutout matting for Video Cortex documentaries.
 
 Supported archives (zero API keys required):
-  - wikimedia : Wikimedia Commons MediaWiki API
-  - loc       : U.S. Library of Congress Digital Collections JSON API
-  - ia        : Internet Archive Advanced Search & Metadata API
+  - openverse      : Openverse CC/PD image index
+  - wikimedia      : Wikimedia Commons MediaWiki API
+  - artic          : Art Institute of Chicago CC0 IIIF API
+  - cleveland      : Cleveland Museum of Art CC0 Open Access API
+  - loc            : U.S. Library of Congress Digital Collections JSON API
+  - ia             : Internet Archive Advanced Search & Metadata API
+  - agents_browser : Optional headless Chrome CDP web/gallery discovery via browser_source.py
+                     (strictly labeled `moodboard_reference` unless explicit CC0/PD is detected)
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import argparse
 import collections
+import html as html_lib
 import json
 import pathlib
+import re
 import sys
 import urllib.parse
 from typing import Any
@@ -25,6 +32,13 @@ from PIL import Image, ImageEnhance, ImageFilter
 
 USER_AGENT = "VideoCortexArchiveResearcher/1.2 (https://github.com/phenomenon0/video-cortex)"
 ALLOWED_LICENSES = ("public domain", "cc0", "cc-by", "cc by", "pd", "no known restrictions")
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+try:
+    import browser_source as _browser_source
+except Exception:
+    _browser_source = None
 
 
 def _http_get_json(url: str, params: dict[str, Any] | None = None, timeout: int = 8) -> dict[str, Any]:
@@ -236,6 +250,283 @@ def _strip_html(s: str) -> str:
     return " ".join("".join(out).split())
 
 
+def _is_explicit_cc0_or_pd(license_text: str) -> bool:
+    low = (license_text or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "cc0",
+            "public domain mark",
+            "public domain / open access",
+            "creativecommons.org/publicdomain/zero",
+            "creativecommons.org/publicdomain/mark",
+        )
+    )
+
+
+def search_agents_browser(query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Optional web/gallery discovery via headless agents-browser (strictly moodboard_reference unless CC0/PD)."""
+    if _browser_source is None:
+        print("[warn] agents_browser source unavailable: browser_source module not found", file=sys.stderr)
+        return []
+    status = _browser_source.agents_browser_available()
+    if not status.get("available"):
+        issues = "; ".join(status.get("issues") or ["agents-browser not ready"])
+        print(f"[warn] agents_browser source unavailable: {issues}", file=sys.stderr)
+        return []
+    raw_items = _browser_source.search_web_images_and_pages(query, limit=limit)
+    out: list[dict[str, Any]] = []
+    for it in raw_items[:limit]:
+        lic = str(it.get("license") or "Web Reference via agents-browser (Moodboard Only)")
+        tier = "cleared_for_render" if _is_explicit_cc0_or_pd(lic) else "moodboard_reference"
+        out.append(
+            {
+                "source": "agents_browser",
+                "title": str(it.get("title") or "Web Reference")[:120],
+                "image_url": str(it.get("image_url") or ""),
+                "full_url": str(it.get("full_url") or it.get("image_url") or ""),
+                "source_url": str(it.get("source_url") or ""),
+                "width": int(it.get("width") or 0),
+                "height": int(it.get("height") or 0),
+                "license": lic,
+                "creator": str(it.get("creator") or it.get("domain") or "")[:120],
+                "usage_tier": tier,
+            }
+        )
+    return out
+
+
+def _extract_static_archive_html(url: str, limit: int = 8) -> dict[str, Any]:
+    """Fast plain-HTTP OpenGraph + static <img> extraction before invoking headless browser fallback."""
+    resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=10)
+    resp.raise_for_status()
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+    final_url = resp.url or url
+    domain = urllib.parse.urlparse(final_url).netloc.lower().removeprefix("www.")
+    if ctype.startswith("image/"):
+        return {
+            "ok": True,
+            "blocked": False,
+            "url": final_url,
+            "title": pathlib.Path(urllib.parse.urlparse(final_url).path).name or domain,
+            "results": [
+                {
+                    "source": domain or "web",
+                    "title": pathlib.Path(urllib.parse.urlparse(final_url).path).stem or domain,
+                    "image_url": final_url,
+                    "full_url": final_url,
+                    "source_url": final_url,
+                    "width": 0,
+                    "height": 0,
+                    "license": f"Direct Image — {domain} (verify rights; moodboard_reference)",
+                    "creator": domain,
+                    "usage_tier": "moodboard_reference",
+                }
+            ],
+        }
+
+    text = resp.text[:250_000]
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+    title = html_lib.unescape(_strip_html(title_m.group(1))) if title_m else domain
+    plain_head = html_lib.unescape(_strip_html(text[:25_000]))[:3000]
+
+    if _browser_source is not None:
+        blocked, reason, detail = _browser_source.detect_blocked_page(
+            title=title,
+            url=final_url,
+            body_text=plain_head,
+            challenge_markers=[],
+            has_password_input=bool(re.search(r'<input[^>]+type=["\']password["\']', text, re.I)),
+            content_image_count=0,
+        )
+        if blocked:
+            return {
+                "ok": False,
+                "blocked": True,
+                "blocked_reason": reason,
+                "blocked_detail": detail,
+                "url": final_url,
+                "title": title,
+                "results": [],
+            }
+
+    # Conservative explicit CC0/PD check on static HTML (never blanket-clear search listing pages)
+    parsed_final = urllib.parse.urlparse(final_url)
+    is_search_listing = bool(
+        re.search(r"(?:^|/)search/?$", parsed_final.path, re.I)
+        or any(k in urllib.parse.parse_qs(parsed_final.query) for k in ("q", "query", "search"))
+    )
+    lic_label = f"Web Reference — {domain} (verify rights; moodboard_reference)"
+    usage_tier = "moodboard_reference"
+    if not is_search_listing:
+        if re.search(r"creativecommons\.org/publicdomain/zero", text, re.I):
+            lic_label = f"CC0 1.0 Public Domain (detected on {domain})"
+            usage_tier = "cleared_for_render"
+        elif re.search(r"creativecommons\.org/publicdomain/mark|rightsstatements\.org/vocab/noc", text, re.I):
+            lic_label = f"Public Domain Mark (detected on {domain})"
+            usage_tier = "cleared_for_render"
+
+    skip_re = (
+        _browser_source.SKIP_IMG_URL_RE
+        if _browser_source is not None
+        else re.compile(r"\.(?:svg|ico|cur|bmp)(?:$|\?)|favicon|sprite|spacer|logo|icon|avatar|badge|pixel|1x1", re.I)
+    )
+    img_urls: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(raw_u: str, label: str) -> None:
+        if not raw_u or raw_u.startswith(("data:", "blob:")):
+            return
+        full_u = urllib.parse.urljoin(final_url, html_lib.unescape(raw_u.strip()))
+        p = urllib.parse.urlparse(full_u)
+        if p.scheme not in ("http", "https") or not p.netloc:
+            return
+        if skip_re.search(full_u):
+            return
+        if full_u in seen:
+            return
+        seen.add(full_u)
+        img_urls.append((full_u, label or title))
+
+    for pat in (
+        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+        r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+    ):
+        for m in re.finditer(pat, text, re.I):
+            _add(m.group(1), title)
+
+    for m in re.finditer(r"<img\b([^>]+)>", text, re.I):
+        attrs = m.group(1)
+        sm = re.search(r'\bsrc=["\']([^"\']+)["\']', attrs, re.I)
+        if not sm:
+            continue
+        am = re.search(r'\balt=["\']([^"\']*)["\']', attrs, re.I)
+        alt = html_lib.unescape(am.group(1)).strip() if am else ""
+        _add(sm.group(1), alt or title)
+        if len(img_urls) >= limit * 2:
+            break
+
+    items: list[dict[str, Any]] = []
+    for img_u, ttl in img_urls[:limit]:
+        items.append(
+            {
+                "source": domain or "static_html",
+                "title": ttl[:120] or title[:120],
+                "image_url": img_u,
+                "full_url": img_u,
+                "source_url": final_url,
+                "width": 0,
+                "height": 0,
+                "license": lic_label,
+                "creator": domain,
+                "usage_tier": usage_tier,
+            }
+        )
+    return {"ok": True, "blocked": False, "url": final_url, "title": title, "results": items}
+
+
+def extract_archive_page(
+    url: str,
+    limit: int = 8,
+    prefer_browser: bool = False,
+    allow_browser_fallback: bool = True,
+) -> dict[str, Any]:
+    """Extract images from a museum/archive page, falling back to headless agents-browser for JS-rendered pages."""
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return {"ok": False, "blocked": False, "url": url, "error": f"Invalid URL: {url}", "results": []}
+
+    static_res: dict[str, Any] | None = None
+    static_err: str | None = None
+    if not prefer_browser:
+        try:
+            static_res = _extract_static_archive_html(url, limit=limit)
+            if static_res.get("blocked"):
+                return {
+                    **static_res,
+                    "method": "static_html",
+                    "fallback_used": False,
+                    "count": 0,
+                }
+        except Exception as exc:
+            static_err = str(exc)
+
+    static_items = (static_res or {}).get("results") or []
+    # Trigger headless fallback when requested, when HTTP failed, or when a JS-rendered page yielded <2 usable images
+    need_browser = prefer_browser or (allow_browser_fallback and len(static_items) < min(2, limit))
+
+    if need_browser and _browser_source is not None and _browser_source.agents_browser_available().get("available"):
+        bres = _browser_source.extract_gallery_images_detailed(url, limit=limit, detect_license=True)
+        if bres.get("blocked"):
+            return {
+                "ok": False,
+                "blocked": True,
+                "blocked_reason": bres.get("blocked_reason"),
+                "blocked_detail": bres.get("blocked_detail"),
+                "url": bres.get("url") or url,
+                "title": bres.get("title") or "",
+                "method": "agents_browser",
+                "fallback_used": not prefer_browser,
+                "count": 0,
+                "results": [],
+            }
+        b_items = bres.get("results") or []
+        if b_items or not static_items:
+            strict_items: list[dict[str, Any]] = []
+            for it in b_items[:limit]:
+                lic = str(it.get("license") or "Web Reference (verify rights; moodboard_reference)")
+                tier = (
+                    "cleared_for_render"
+                    if (it.get("usage_tier") == "cleared_for_render" and _is_explicit_cc0_or_pd(lic))
+                    else "moodboard_reference"
+                )
+                strict_items.append(
+                    {
+                        "source": "agents_browser",
+                        "title": str(it.get("title") or "Archive Reference")[:120],
+                        "image_url": str(it.get("image_url") or ""),
+                        "full_url": str(it.get("full_url") or it.get("image_url") or ""),
+                        "source_url": str(it.get("source_url") or url),
+                        "width": int(it.get("width") or 0),
+                        "height": int(it.get("height") or 0),
+                        "license": lic,
+                        "creator": str(it.get("creator") or it.get("domain") or "")[:120],
+                        "usage_tier": tier,
+                    }
+                )
+            return {
+                "ok": bool(bres.get("ok")),
+                "blocked": False,
+                "url": bres.get("url") or url,
+                "title": bres.get("title") or "",
+                "method": "agents_browser",
+                "fallback_used": not prefer_browser,
+                "count": len(strict_items),
+                "results": strict_items,
+                **({"error": bres["error"]} if bres.get("error") else {}),
+            }
+
+    if static_res is not None:
+        return {
+            **static_res,
+            "method": "static_html",
+            "fallback_used": False,
+            "count": len(static_items),
+        }
+
+    return {
+        "ok": False,
+        "blocked": False,
+        "url": url,
+        "method": "static_html",
+        "fallback_used": False,
+        "error": static_err or "Extraction failed and agents-browser is unavailable",
+        "count": 0,
+        "results": [],
+    }
+
+
 def make_cutout(img: Image.Image, tolerance: float = 34.0, feather: float = 1.6) -> Image.Image:
     """Create a subject alpha cutout using `rembg` when available, else border-connected
     color-distance flood-fill matting + feathered edge cleanup (pure PIL + NumPy)."""
@@ -317,11 +608,28 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Video Cortex verified archival media searcher & cutout processor")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sp = sub.add_parser("search", help="Parallel search across Openverse, Wikimedia, Art Institute, Cleveland Art, Internet Archive & LoC")
+    sp = sub.add_parser(
+        "search",
+        help="Parallel search across Openverse, Wikimedia, Art Institute, Cleveland Art, Internet Archive, LoC & optional agents_browser",
+    )
     sp.add_argument("query")
-    sp.add_argument("--sources", default="openverse,wikimedia,artic,cleveland,ia")
+    sp.add_argument(
+        "--sources",
+        default="openverse,wikimedia,artic,cleveland,ia",
+        help="Comma-separated sources (default: openverse,wikimedia,artic,cleveland,ia; optional: loc,agents_browser)",
+    )
     sp.add_argument("--limit", type=int, default=6)
     sp.add_argument("--json", action="store_true")
+
+    ep = sub.add_parser(
+        "extract",
+        help="Extract images from a museum/archive page URL with headless agents-browser fallback for JS-rendered galleries",
+    )
+    ep.add_argument("url", help="Museum, archive, or gallery page URL")
+    ep.add_argument("--limit", type=int, default=8)
+    ep.add_argument("--browser", action="store_true", help="Force headless agents-browser extraction directly")
+    ep.add_argument("--no-browser", action="store_true", help="Disable headless agents-browser fallback (plain HTTP only)")
+    ep.add_argument("--json", action="store_true")
 
     fp = sub.add_parser("fetch", help="Download a verified archive plate, optionally create cutout, and log provenance")
     fp.add_argument("url")
@@ -348,9 +656,10 @@ def main() -> int:
             "cleveland": search_cleveland,
             "loc": search_loc,
             "ia": search_internet_archive,
+            "agents_browser": search_agents_browser,
         }
         results: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=min(6, max(1, len(sources)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(7, max(1, len(sources)))) as pool:
             futs = {
                 pool.submit(dispatch[s], args.query, args.limit): s
                 for s in sources
@@ -366,10 +675,33 @@ def main() -> int:
             print(json.dumps(results, indent=2))
         else:
             for i, r in enumerate(results, 1):
-                print(f"{i:2d}. [{r['source']}] {r['title']} ({r['license']})")
+                tier = r.get("usage_tier", "verify")
+                print(f"{i:2d}. [{r['source']}|{tier}] {r['title']} ({r['license']})")
                 print(f"    image:  {r['image_url']}")
                 print(f"    source: {r['source_url']}")
         return 0
+
+    if args.cmd == "extract":
+        res = extract_archive_page(
+            args.url,
+            limit=args.limit,
+            prefer_browser=bool(args.browser),
+            allow_browser_fallback=not bool(args.no_browser),
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            if res.get("blocked"):
+                print(
+                    f"SKIPPED (blocked/challenge page): {res.get('blocked_reason')} — {res.get('blocked_detail')}"
+                )
+            else:
+                print(f"Extracted via {res.get('method')} ({res.get('count', 0)} items): {res.get('title') or args.url}")
+                for i, r in enumerate(res.get("results") or [], 1):
+                    print(f"{i:2d}. [{r.get('source')}|{r.get('usage_tier')}] {r.get('title')} ({r.get('license')})")
+                    print(f"    image:  {r.get('image_url')}")
+                    print(f"    source: {r.get('source_url')}")
+        return 0 if (res.get("ok") or res.get("blocked")) else 1
 
     # fetch
     parsed_url = urllib.parse.urlparse(args.url)

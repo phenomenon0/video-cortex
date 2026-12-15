@@ -4,7 +4,7 @@
 //! ACES tone-mapping, and 35mm film grain run in one headless Vulkan pass.
 
 use crate::anim::eval_anim;
-use crate::assets::{AssetLibrary, DecodedImage};
+use crate::assets::{AssetLibrary, DecodedHdrImage, DecodedImage};
 use crate::cinema3d::{
     CinemaConfig, CinemaObjectKind, GlbScene, Mat4, MeshData, Vec3, Vertex3D, build_box_mesh,
     build_cylinder_mesh, build_gear_mesh, build_plane_mesh, build_slotted_disc_mesh,
@@ -12,6 +12,7 @@ use crate::cinema3d::{
 };
 use crate::grade::{CinemaGradeConfig, CubeLut3D, ResolvedGrade, resolve_grade};
 use crate::timeline::TransitionKind;
+use crate::video_clip::is_video_uri;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -109,6 +110,16 @@ struct GpuTextureEntry {
     _texture: Texture,
     view: TextureView,
     has_alpha: bool,
+    is_hdr_float: bool,
+}
+
+struct GpuVideoTextureEntry {
+    texture: Texture,
+    view: TextureView,
+    width: u32,
+    height: u32,
+    has_alpha: bool,
+    last_frame_idx: u64,
 }
 
 const PBR_MSAA_SAMPLES: u32 = 4;
@@ -202,6 +213,7 @@ pub struct CinemaGpuPipeline {
     _trans_b_tex: Texture,
     trans_b_view: TextureView,
     texture_cache: HashMap<String, GpuTextureEntry>,
+    video_texture_cache: HashMap<String, GpuVideoTextureEntry>,
     lut_cache: HashMap<String, GpuLut3DEntry>,
     glb_cache: HashMap<String, Arc<GpuGlbScene>>,
 }
@@ -960,6 +972,7 @@ impl CinemaGpuPipeline {
             _trans_b_tex: trans_b_tex,
             trans_b_view,
             texture_cache: HashMap::new(),
+            video_texture_cache: HashMap::new(),
             lut_cache: HashMap::new(),
             glb_cache: HashMap::new(),
         })
@@ -1181,6 +1194,104 @@ impl CinemaGpuPipeline {
         Ok(())
     }
 
+    /// Ensure an environment HDRI texture is uploaded: native Radiance `.hdr` (`#?RADIANCE` /
+    /// `#?RGBE`) uploads directly to linear `Rgba16Float`, while 8-bit PNG/JPG/procedural maps
+    /// use the existing `Rgba8Unorm` path identically.
+    fn ensure_env_hdri_texture(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        assets: &mut AssetLibrary,
+        src: &str,
+    ) -> Result<()> {
+        if self.texture_cache.contains_key(src) {
+            return Ok(());
+        }
+        if let Some(hdr) = assets.try_load_hdr_image(src)? {
+            let entry = upload_hdr_rgba16f_texture(device, queue, src, &hdr);
+            self.texture_cache.insert(src.to_string(), entry);
+            return Ok(());
+        }
+        self.ensure_texture(device, queue, assets, src)
+    }
+
+    /// Ensure a material texture is ready for `scene_time_sec`. Static textures are cached once;
+    /// video clips (`.mp4`/`.mov`/`.webm`/`.mkv` or `video://`) update a per-clip dynamic GPU
+    /// texture in place via `queue.write_texture` whenever the decoded video frame advances.
+    fn ensure_texture_at_time(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        assets: &mut AssetLibrary,
+        src: &str,
+        scene_time_sec: f64,
+    ) -> Result<()> {
+        if !is_video_uri(src) {
+            return self.ensure_texture(device, queue, assets, src);
+        }
+        let (img, clip_frame_idx) = assets.load_video_frame_uri(src, scene_time_sec)?;
+        if let Some(entry) = self.video_texture_cache.get_mut(src)
+            && entry.width == img.width
+            && entry.height == img.height
+        {
+            if entry.last_frame_idx != clip_frame_idx {
+                let size = Extent3d {
+                    width: img.width,
+                    height: img.height,
+                    depth_or_array_layers: 1,
+                };
+                queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: &entry.texture,
+                        mip_level: 0,
+                        origin: Origin3d::ZERO,
+                        aspect: TextureAspect::All,
+                    },
+                    &img.rgba,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(img.width * 4),
+                        rows_per_image: Some(img.height),
+                    },
+                    size,
+                );
+                entry.has_alpha = img.rgba.chunks_exact(4).any(|px| px[3] < 252);
+                entry.last_frame_idx = clip_frame_idx;
+            }
+            return Ok(());
+        }
+
+        let uploaded = upload_rgba_texture(device, queue, src, &img);
+        let dyn_entry = GpuVideoTextureEntry {
+            texture: uploaded._texture,
+            view: uploaded.view,
+            width: img.width,
+            height: img.height,
+            has_alpha: uploaded.has_alpha,
+            last_frame_idx: clip_frame_idx,
+        };
+        self.video_texture_cache.insert(src.to_string(), dyn_entry);
+        Ok(())
+    }
+
+    fn has_texture(&self, key: &str) -> bool {
+        self.video_texture_cache.contains_key(key) || self.texture_cache.contains_key(key)
+    }
+
+    fn texture_has_alpha(&self, key: &str) -> bool {
+        if let Some(v) = self.video_texture_cache.get(key) {
+            return v.has_alpha;
+        }
+        self.texture_cache.get(key).is_some_and(|e| e.has_alpha)
+    }
+
+    fn get_texture_view(&self, key: &str) -> Option<&TextureView> {
+        if let Some(v) = self.video_texture_cache.get(key) {
+            return Some(&v.view);
+        }
+        self.texture_cache.get(key).map(|e| &e.view)
+    }
+
     fn ensure_glb(
         &mut self,
         device: &Device,
@@ -1264,7 +1375,8 @@ impl CinemaGpuPipeline {
     ) -> Result<()> {
         let f = frame_u32 as f64;
         let prev_f = (f - 1.0).max(0.0);
-        let t_sec = (f / fps.max(1.0)) as f32;
+        let t_sec_f64 = f / fps.max(1.0);
+        let t_sec = t_sec_f64 as f32;
         let aspect = (self.width as f32) / (self.height.max(1) as f32);
 
         let cam = eval_camera(&cinema.camera, f, fps, aspect);
@@ -1305,12 +1417,15 @@ impl CinemaGpuPipeline {
                     1.0,
                 ]);
 
-            // Optional equirectangular environment HDRI texture
+            // Optional equirectangular environment HDRI texture (native `.hdr` -> Rgba16Float, 8-bit -> Rgba8Unorm)
             let env_hdri_key = cinema.env_hdri.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some(ek) = env_hdri_key {
-                self.ensure_texture(device, queue, assets, ek)?;
+                self.ensure_env_hdri_texture(device, queue, assets, ek)?;
             }
-            let has_env_hdri = env_hdri_key.is_some_and(|k| self.texture_cache.contains_key(k));
+            let env_hdri_mode: f32 = env_hdri_key
+                .and_then(|k| self.texture_cache.get(k))
+                .map(|e| if e.is_hdr_float { 2.0 } else { 1.0 })
+                .unwrap_or(0.0);
 
             // Pre-build all visible 3D & 2.5D draws and upload referenced textures
             let mut draws: Vec<PreparedDraw> = Vec::with_capacity(cinema.objects.len() + 2);
@@ -1399,17 +1514,17 @@ impl CinemaGpuPipeline {
                     if let Some(ref t) = tex_opt
                         && !t.starts_with("glb://")
                     {
-                        self.ensure_texture(device, queue, assets, t)?;
+                        self.ensure_texture_at_time(device, queue, assets, t, t_sec_f64)?;
                     }
                     if let Some(ref n) = norm_opt
                         && !n.starts_with("glb://")
                     {
-                        self.ensure_texture(device, queue, assets, n)?;
+                        self.ensure_texture_at_time(device, queue, assets, n, t_sec_f64)?;
                     }
                     if let Some(ref mr) = mr_opt
                         && !mr.starts_with("glb://")
                     {
-                        self.ensure_texture(device, queue, assets, mr)?;
+                        self.ensure_texture_at_time(device, queue, assets, mr, t_sec_f64)?;
                     }
                     let center_world = m.transform_point([0.0, 0.0, 0.0]);
                     let center_view = cam.view.transform_point(center_world);
@@ -1420,8 +1535,7 @@ impl CinemaGpuPipeline {
                     let op = op_override.unwrap_or(opacity);
                     let tex_has_alpha = tex_opt
                         .as_deref()
-                        .and_then(|k| self.texture_cache.get(k))
-                        .is_some_and(|e| e.has_alpha);
+                        .is_some_and(|k| self.texture_has_alpha(k));
                     let blend_mode = if additive {
                         DrawBlendMode::Additive
                     } else if op < 0.995 || col[3] < 0.995 || tex_has_alpha {
@@ -1431,10 +1545,10 @@ impl CinemaGpuPipeline {
                     };
                     let has_norm = norm_opt
                         .as_deref()
-                        .is_some_and(|k| self.texture_cache.contains_key(k));
+                        .is_some_and(|k| self.has_texture(k));
                     let has_mr = mr_opt
                         .as_deref()
-                        .is_some_and(|k| self.texture_cache.contains_key(k));
+                        .is_some_and(|k| self.has_texture(k));
                     draws.push(PreparedDraw {
                         mesh: mesh_opt,
                         cached_buffers: cached_opt,
@@ -1676,6 +1790,9 @@ impl CinemaGpuPipeline {
                     CinemaObjectKind::GltfMesh {
                         auto_fit_size,
                         ground_bottom,
+                        anim_clip,
+                        anim_speed,
+                        anim_loop,
                         ..
                     } => {
                         let (src_key, gpu_glb) = preloaded_glb.expect("preloaded glb");
@@ -1685,6 +1802,15 @@ impl CinemaGpuPipeline {
                             .unwrap_or(Mat4::IDENTITY);
                         let m_world = model.mul(fit_m);
                         let pm_world = prev_model.mul(fit_m);
+                        let prev_t_sec = (prev_f / fps.max(1.0)) as f32;
+                        let anim_pair = anim_clip
+                            .filter(|&clip| glb_scene.has_animations() && clip < glb_scene.animations.len())
+                            .map(|clip| {
+                                (
+                                    glb_scene.eval_animated_node_matrices(clip, t_sec * *anim_speed, *anim_loop),
+                                    glb_scene.eval_animated_node_matrices(clip, prev_t_sec * *anim_speed, *anim_loop),
+                                )
+                            });
                         let local_ext = [
                             glb_scene.bounds_max[0] - glb_scene.bounds_min[0],
                             glb_scene.bounds_max[1] - glb_scene.bounds_min[1],
@@ -1696,7 +1822,15 @@ impl CinemaGpuPipeline {
                                 + local_ext[2] * local_ext[2])
                                 .sqrt()
                                 .max(0.5);
-                        for (prim, bufs) in glb_scene.primitives.iter().zip(gpu_glb.prim_buffers.iter()) {
+                        for (prim_idx, (prim, bufs)) in glb_scene.primitives.iter().zip(gpu_glb.prim_buffers.iter()).enumerate() {
+                            let (prim_m, prim_pm) = if let Some((ref cur_w, ref prev_w)) = anim_pair {
+                                (
+                                    m_world.mul(glb_scene.primitive_delta_from_node_matrices(prim_idx, cur_w)),
+                                    pm_world.mul(glb_scene.primitive_delta_from_node_matrices(prim_idx, prev_w)),
+                                )
+                            } else {
+                                (m_world, pm_world)
+                            };
                             let prim_albedo = obj.material.texture.clone().or_else(|| {
                                 prim.base_color_image_idx
                                     .map(|idx| format!("glb://{src_key}#img_{idx}"))
@@ -1749,8 +1883,8 @@ impl CinemaGpuPipeline {
                                     ibuf: Arc::clone(&bufs.ibuf),
                                     index_count: bufs.index_count,
                                 }),
-                                m_world,
-                                pm_world,
+                                prim_m,
+                                prim_pm,
                                 prim_albedo,
                                 prim_norm,
                                 prim_mr,
@@ -1839,7 +1973,7 @@ impl CinemaGpuPipeline {
                     0.85,
                     (cinema.env_intensity as f32).clamp(0.0, 4.0),
                     1.0,
-                    if has_env_hdri { 1.0 } else { 0.0 },
+                    env_hdri_mode,
                 ],
                 light_pos,
                 light_col,
@@ -1952,20 +2086,17 @@ impl CinemaGpuPipeline {
                 let tex_view = d
                     .texture_key
                     .as_deref()
-                    .and_then(|k| self.texture_cache.get(k))
-                    .map(|e| &e.view)
+                    .and_then(|k| self.get_texture_view(k))
                     .unwrap_or(&self.white_tex.view);
                 let norm_view = d
                     .normal_key
                     .as_deref()
-                    .and_then(|k| self.texture_cache.get(k))
-                    .map(|e| &e.view)
+                    .and_then(|k| self.get_texture_view(k))
                     .unwrap_or(&self.flat_normal_tex.view);
                 let mr_view = d
                     .mr_key
                     .as_deref()
-                    .and_then(|k| self.texture_cache.get(k))
-                    .map(|e| &e.view)
+                    .and_then(|k| self.get_texture_view(k))
                     .unwrap_or(&self.white_tex.view);
                 let bg = device.create_bind_group(&BindGroupDescriptor {
                     label: Some("cinema-obj-bg"),
@@ -2443,5 +2574,52 @@ fn upload_rgba_texture(
         _texture: texture,
         view,
         has_alpha,
+        is_hdr_float: false,
+    }
+}
+
+fn upload_hdr_rgba16f_texture(
+    device: &Device,
+    queue: &Queue,
+    label: &str,
+    hdr: &DecodedHdrImage,
+) -> GpuTextureEntry {
+    let size = Extent3d {
+        width: hdr.width,
+        height: hdr.height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let f16_bytes = hdr.to_rgba16f_bytes();
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        &f16_bytes,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(hdr.width * 8),
+            rows_per_image: Some(hdr.height),
+        },
+        size,
+    );
+    let view = texture.create_view(&TextureViewDescriptor::default());
+    GpuTextureEntry {
+        _texture: texture,
+        view,
+        has_alpha: false,
+        is_hdr_float: true,
     }
 }

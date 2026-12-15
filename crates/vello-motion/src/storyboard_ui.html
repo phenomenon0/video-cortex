@@ -285,6 +285,134 @@
     color: var(--text);
   }
 
+  /* Notion-calm Animatic Player Bar */
+  .animatic-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 12px;
+    padding: 10px 14px;
+    margin-bottom: 18px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+  .animatic-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .animatic-scrub-wrap {
+    flex: 1 1 200px;
+    min-width: 140px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .animatic-range {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .animatic-readout {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .animatic-readout strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .scene-card.is-playing {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(47, 46, 43, 0.14);
+  }
+  [data-theme="dark"] .scene-card.is-playing {
+    box-shadow: 0 0 0 2px rgba(230, 230, 228, 0.18);
+  }
+  .seq-row.is-playing {
+    background: var(--bg-subtle);
+    border-radius: 8px;
+  }
+  .scene-footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .btn-sm {
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+  .drawer-subbox {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .drawer-subbox-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .drawer-subbox-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .slider-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .slider-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .slider-val {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .slider-field input[type="range"] {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .field-label-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
   .toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -708,6 +836,14 @@
     .field-grid {
       grid-template-columns: 1fr;
     }
+    .animatic-bar {
+      padding: 10px 12px;
+      gap: 8px;
+    }
+    .animatic-readout {
+      white-space: normal;
+      width: 100%;
+    }
   }
 </style>
 </head>
@@ -766,6 +902,17 @@
         <h1 class="doc-title" id="film-title">Visual Storyboard</h1>
         <div class="doc-meta" id="film-meta"></div>
       </div>
+
+      <section class="animatic-bar" aria-label="Animatic playback controls">
+        <div class="animatic-controls">
+          <button type="button" class="btn-primary" id="animatic-play-btn">Play Animatic</button>
+          <button type="button" id="animatic-stop-btn" disabled>Stop</button>
+        </div>
+        <div class="animatic-scrub-wrap">
+          <input type="range" id="animatic-scrub" class="animatic-range" min="0" max="0" step="1" value="0" aria-label="Animatic scene and beat scrubber" />
+        </div>
+        <div class="animatic-readout" id="animatic-readout">Ready · S01 · Entry</div>
+      </section>
 
       <div class="toolbar">
         <div class="toolbar-group">
@@ -831,7 +978,18 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     overrides: {},
     dirty: {},
     liveServer: false,
+    capabilities: new Set(),
+    voiceUrls: {},
+    playingVoiceId: null,
+    animatic: {
+      playing: false,
+      stepIdx: 0,
+      activeSceneId: null,
+      timer: null,
+    },
   };
+  const voiceAudio = new Audio();
+  voiceAudio.preload = "auto";
 
   // Initialize overrides from embedded scene metadata
   for (const sc of DATA.scenes) {
@@ -842,6 +1000,9 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
       status: sc.status || "draft",
       director_notes: sc.director_notes || "",
       narration: sc.narration || "",
+      kicker: sc.kicker || "",
+      headline: sc.headline || "",
+      subline: sc.subline || "",
       duration_frames: sc.duration_frames,
       transition: sc.transition || "cut",
       overlap_prev_frames: sc.overlap_prev_frames || 0,
@@ -852,6 +1013,9 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
       film_grain: sc.film_grain,
       vignette: sc.vignette,
       bloom_intensity: sc.bloom_intensity,
+      cam_yaw_offset_deg: 0,
+      cam_pitch_offset_deg: 0,
+      cam_zoom_mul: 1.0,
       look: sc.look || "",
       film_stock: sc.film_stock || "none",
       film_gauge: sc.film_gauge || "super35",
@@ -868,18 +1032,247 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     };
   }
 
-  // Detect live storyboard_server.py
+  // Detect live studio_server.py / storyboard_server.py and inspect capabilities
   if (location.protocol.startsWith("http")) {
-    fetch("/api/health").then((r) => {
-      if (r.ok) {
+    fetch("/api/health").then((r) => (r.ok ? r.json() : null)).then((h) => {
+      if (h && h.ok !== false) {
         state.liveServer = true;
+        if (Array.isArray(h.capabilities)) {
+          state.capabilities = new Set(h.capabilities);
+        }
         document.getElementById("live-apply-btn").style.display = "inline-flex";
+        renderMain();
+        if (state.selectedId) renderDrawer();
       }
     }).catch(() => {});
   }
 
   const byId = (id) => DATA.scenes.find((s) => s.id === id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function resolveVoiceUrl(sc) {
+    if (!sc) return null;
+    if (state.voiceUrls[sc.id]) return state.voiceUrls[sc.id];
+    const raw = sc.voice_wav;
+    if (raw && typeof raw === "string" && raw.trim()) {
+      const trimmed = raw.trim();
+      if (/^(https?:\/\/|\/voice\/)/i.test(trimmed)) return trimmed;
+      const parts = trimmed.split(/[\\/]/);
+      const fname = parts[parts.length - 1];
+      if (fname) {
+        return location.protocol.startsWith("http")
+          ? `/voice/clips/${encodeURIComponent(fname)}`
+          : `../voice/clips/${encodeURIComponent(fname)}`;
+      }
+    }
+    if (state.liveServer && sc.id) {
+      return `/voice/clips/${encodeURIComponent(sc.id)}.wav`;
+    }
+    return null;
+  }
+
+  function stopVoiceAudioOnly() {
+    voiceAudio.onended = null;
+    voiceAudio.onerror = null;
+    try {
+      voiceAudio.pause();
+      voiceAudio.currentTime = 0;
+    } catch (_) {}
+    state.playingVoiceId = null;
+  }
+
+  function playSceneVoice(sceneId, opts = {}) {
+    const sc = byId(sceneId);
+    const url = resolveVoiceUrl(sc);
+    if (!url) {
+      if (!opts.quiet) showToast("No voiceover clip found for this scene");
+      return false;
+    }
+    // Toggle off if clicking the same scene's Play Voice button directly
+    if (!opts.fromAnimatic && state.playingVoiceId === sceneId && !voiceAudio.paused) {
+      stopVoiceAudioOnly();
+      renderMain();
+      if (state.selectedId) renderDrawer();
+      return false;
+    }
+    if (!opts.fromAnimatic && state.animatic.playing) {
+      stopAnimatic(true);
+    }
+    stopVoiceAudioOnly();
+    state.playingVoiceId = sceneId;
+    voiceAudio.src = url;
+    if (opts.seekFraction && opts.seekFraction > 0) {
+      voiceAudio.onloadedmetadata = () => {
+        if (Number.isFinite(voiceAudio.duration) && voiceAudio.duration > 0) {
+          try {
+            voiceAudio.currentTime = Math.min(voiceAudio.duration - 0.05, voiceAudio.duration * opts.seekFraction);
+          } catch (_) {}
+        }
+        voiceAudio.onloadedmetadata = null;
+      };
+    } else {
+      voiceAudio.onloadedmetadata = null;
+    }
+    voiceAudio.onended = () => {
+      state.playingVoiceId = null;
+      if (!state.animatic.playing) {
+        renderMain();
+        if (state.selectedId) renderDrawer();
+      }
+      if (typeof opts.onEnded === "function") opts.onEnded();
+    };
+    voiceAudio.onerror = () => {
+      state.playingVoiceId = null;
+      if (!opts.quiet) showToast("Voice clip unavailable (serve via Live Studio or generate voice)");
+      if (!state.animatic.playing) {
+        renderMain();
+        if (state.selectedId) renderDrawer();
+      }
+    };
+    const p = voiceAudio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        state.playingVoiceId = null;
+        if (!opts.quiet) showToast("Browser blocked audio playback or clip not found");
+        if (!state.animatic.playing) {
+          renderMain();
+          if (state.selectedId) renderDrawer();
+        }
+      });
+    }
+    if (!opts.fromAnimatic) {
+      renderMain();
+      if (state.selectedId) renderDrawer();
+    }
+    return true;
+  }
+
+  function getAnimaticSteps() {
+    const steps = [];
+    const activeIds = state.order.filter((id) => state.overrides[id]?.status !== "cut");
+    const fps = Math.max(1, DATA.fps || 30);
+    activeIds.forEach((id, sIdx) => {
+      const sc = byId(id);
+      const ov = state.overrides[id];
+      if (!sc || !sc.frames || !sc.frames.length) return;
+      const durSec = Math.max(1.5, (ov.duration_frames || sc.duration_frames || 60) / fps);
+      const n = sc.frames.length;
+      const weights = n === 3 ? [0.25, 0.5, 0.25] : sc.frames.map(() => 1 / n);
+      let accFrac = 0;
+      sc.frames.forEach((fr, bIdx) => {
+        const w = weights[bIdx] ?? (1 / n);
+        steps.push({
+          sceneId: id,
+          sceneIdx: sIdx,
+          totalScenes: activeIds.length,
+          beatIdx: bIdx,
+          beatLabel: fr.label || `Beat ${bIdx + 1}`,
+          beatDurSec: Math.max(0.5, durSec * w),
+          seekFrac: accFrac,
+          startSec: sc.start_sec + durSec * accFrac,
+        });
+        accFrac += w;
+      });
+    });
+    return steps;
+  }
+
+  function updateAnimaticBar(steps) {
+    const list = steps || getAnimaticSteps();
+    const scrub = document.getElementById("animatic-scrub");
+    const readout = document.getElementById("animatic-readout");
+    const playBtn = document.getElementById("animatic-play-btn");
+    const stopBtn = document.getElementById("animatic-stop-btn");
+    if (!scrub || !readout || !playBtn || !stopBtn) return;
+
+    const maxIdx = Math.max(0, list.length - 1);
+    scrub.max = String(maxIdx);
+    const idx = Math.min(state.animatic.stepIdx, maxIdx);
+    state.animatic.stepIdx = idx;
+    scrub.value = String(idx);
+
+    const step = list[idx];
+    if (!step) {
+      readout.textContent = "No active scenes";
+    } else {
+      const prefix = state.animatic.playing ? "Playing" : "Ready";
+      const sNum = `S${String(step.sceneIdx + 1).padStart(2, "0")}/${String(step.totalScenes).padStart(2, "0")}`;
+      readout.innerHTML = `<strong>${prefix}</strong> · ${sNum} · ${esc(step.beatLabel)} · ${step.startSec.toFixed(1)}s`;
+    }
+    playBtn.textContent = state.animatic.playing ? "Playing..." : "Play Animatic";
+    playBtn.disabled = list.length === 0;
+    stopBtn.disabled = !state.animatic.playing && !state.playingVoiceId;
+  }
+
+  function stopAnimatic(silent) {
+    clearTimeout(state.animatic.timer);
+    state.animatic.timer = null;
+    state.animatic.playing = false;
+    state.animatic.activeSceneId = null;
+    stopVoiceAudioOnly();
+    updateAnimaticBar();
+    renderMain();
+    if (state.selectedId) renderDrawer();
+    if (!silent) showToast("Animatic stopped");
+  }
+
+  function applyAnimaticStep(idx, playVoiceIfEntry) {
+    const steps = getAnimaticSteps();
+    if (!steps.length) {
+      stopAnimatic(true);
+      return;
+    }
+    if (idx >= steps.length) {
+      state.animatic.stepIdx = 0;
+      stopAnimatic(true);
+      showToast("Animatic finished");
+      return;
+    }
+    const step = steps[idx];
+    const prevSceneId = state.animatic.activeSceneId;
+    state.animatic.stepIdx = idx;
+    state.animatic.activeSceneId = step.sceneId;
+    state.sceneBeatMap[step.sceneId] = step.beatIdx;
+    if (state.selectedId === step.sceneId) {
+      state.drawerBeat = step.beatIdx;
+    }
+    updateAnimaticBar(steps);
+    renderMain();
+    if (state.selectedId === step.sceneId) renderDrawer();
+
+    const activeCard = document.querySelector(`[data-scene-card="${CSS.escape(step.sceneId)}"]`);
+    if (activeCard && state.animatic.playing && prevSceneId !== step.sceneId) {
+      activeCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    if (playVoiceIfEntry && (step.beatIdx === 0 || prevSceneId !== step.sceneId)) {
+      playSceneVoice(step.sceneId, {
+        fromAnimatic: true,
+        quiet: true,
+        seekFraction: step.beatIdx === 0 ? 0 : step.seekFrac,
+      });
+    }
+
+    if (state.animatic.playing) {
+      clearTimeout(state.animatic.timer);
+      state.animatic.timer = setTimeout(() => {
+        if (!state.animatic.playing) return;
+        applyAnimaticStep(idx + 1, true);
+      }, Math.round(step.beatDurSec * 1000));
+    }
+  }
+
+  function startAnimatic() {
+    const steps = getAnimaticSteps();
+    if (!steps.length) {
+      showToast("No active scenes to play");
+      return;
+    }
+    if (state.animatic.stepIdx >= steps.length) state.animatic.stepIdx = 0;
+    state.animatic.playing = true;
+    state.animatic.activeSceneId = null;
+    applyAnimaticStep(state.animatic.stepIdx, true);
+  }
 
   function showToast(msg) {
     const el = document.getElementById("toast");
@@ -948,6 +1341,12 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
         if (d.has("reverse_reverb")) out.reverse_reverb = Boolean(o.reverse_reverb);
         if (d.has("tape_stop")) out.tape_stop = Boolean(o.tape_stop);
         if (d.has("auto_sfx")) out.auto_sfx = Boolean(o.auto_sfx);
+        if (d.has("kicker")) out.kicker = o.kicker;
+        if (d.has("headline")) out.headline = o.headline;
+        if (d.has("subline")) out.subline = o.subline;
+        if (d.has("cam_yaw_offset_deg") && o.cam_yaw_offset_deg != null) out.cam_yaw_offset_deg = Number(o.cam_yaw_offset_deg);
+        if (d.has("cam_pitch_offset_deg") && o.cam_pitch_offset_deg != null) out.cam_pitch_offset_deg = Number(o.cam_pitch_offset_deg);
+        if (d.has("cam_zoom_mul") && o.cam_zoom_mul != null) out.cam_zoom_mul = Number(o.cam_zoom_mul);
         return out;
       }),
     };
@@ -1019,10 +1418,16 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
         const bIdx = Math.min(state.sceneBeatMap[sc.id] ?? state.globalBeat, sc.frames.length - 1);
         const frame = sc.frames[bIdx] || sc.frames[0];
         const cutCls = ov.status === "cut" ? "is-cut" : "";
+        const playingCls = state.animatic.activeSceneId === sc.id ? "is-playing" : "";
+        const hasVoice = Boolean(resolveVoiceUrl(sc));
+        const isVoicePlaying = state.playingVoiceId === sc.id && !state.animatic.playing;
+        const voiceBtnHtml = hasVoice
+          ? `<button type="button" class="btn-sm ${isVoicePlaying ? "btn-active" : ""}" data-play-voice="${esc(sc.id)}">${isVoicePlaying ? "Stop Voice" : "Play Voice"}</button>`
+          : "";
         const noteHtml = ov.director_notes && ov.director_notes.trim()
           ? `<div class="scene-note-preview">Note: ${esc(ov.director_notes.trim())}</div>`
           : "";
-        return `<article class="scene-card ${cutCls}">
+        return `<article class="scene-card ${cutCls} ${playingCls}" data-scene-card="${esc(sc.id)}">
           <div class="card-meta-bar">
             <span>S${String(idx + 1).padStart(2, "0")} · ${sc.start_sec.toFixed(1)}s${ov.look ? ` · ${esc(ov.look)}` : ""}</span>
             <span>${ov.duration_frames}f · ${esc(ov.transition)}</span>
@@ -1042,7 +1447,10 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
             ${noteHtml}
             <div class="scene-footer">
               ${statusPill(ov.status)}
-              <button type="button" data-open="${esc(sc.id)}">Direct</button>
+              <div class="scene-footer-actions">
+                ${voiceBtnHtml}
+                <button type="button" class="btn-sm" data-open="${esc(sc.id)}">Direct</button>
+              </div>
             </div>
           </div>
         </article>`;
@@ -1050,8 +1458,14 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     } else {
       mount.innerHTML = `<div class="seq-list">${ordered.map(({ sc, ov, idx }) => {
         const cutCls = ov.status === "cut" ? "is-cut" : "";
+        const playingCls = state.animatic.activeSceneId === sc.id ? "is-playing" : "";
+        const hasVoice = Boolean(resolveVoiceUrl(sc));
+        const isVoicePlaying = state.playingVoiceId === sc.id && !state.animatic.playing;
+        const voiceBtnHtml = hasVoice
+          ? `<button type="button" class="btn-sm ${isVoicePlaying ? "btn-active" : ""}" data-play-voice="${esc(sc.id)}">${isVoicePlaying ? "Stop Voice" : "Play Voice"}</button>`
+          : "";
         const sfxText = sc.sfx_cues.length ? sc.sfx_cues.map((c) => `${c.kind} @ ${c.time_sec.toFixed(2)}s`).join(" · ") : "None";
-        return `<div class="seq-row ${cutCls}">
+        return `<div class="seq-row ${cutCls} ${playingCls}" data-scene-card="${esc(sc.id)}">
           <div class="seq-thumbs">
             ${sc.frames.map((fr) => `<img src="${fr.data_uri}" alt="${esc(sc.id)} ${esc(fr.label)}" loading="lazy" />`).join("")}
           </div>
@@ -1065,8 +1479,9 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
             <div class="seq-meta-line">${sc.start_sec.toFixed(2)}s · ${ov.duration_frames}f · ${esc(ov.transition)} · SFX: ${esc(sfxText)}</div>
             ${ov.director_notes ? `<div class="scene-note-preview" style="margin-top:8px;">Director: ${esc(ov.director_notes)}</div>` : ""}
           </div>
-          <div>
-            <button type="button" data-open="${esc(sc.id)}">Direct</button>
+          <div class="scene-footer-actions">
+            ${voiceBtnHtml}
+            <button type="button" class="btn-sm" data-open="${esc(sc.id)}">Direct</button>
           </div>
         </div>`;
       }).join("")}</div>`;
@@ -1075,12 +1490,16 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     mount.querySelectorAll("[data-open]").forEach((btn) => {
       btn.addEventListener("click", () => openDrawer(btn.dataset.open));
     });
+    mount.querySelectorAll("[data-play-voice]").forEach((btn) => {
+      btn.addEventListener("click", () => playSceneVoice(btn.dataset.playVoice));
+    });
     mount.querySelectorAll("[data-beat-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.sceneBeatMap[btn.dataset.scene] = Number(btn.dataset.beatIdx);
         renderMain();
       });
     });
+    updateAnimaticBar();
   }
 
   function openDrawer(id) {
@@ -1107,7 +1526,39 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     const frame = sc.frames[bIdx] || sc.frames[0];
     document.getElementById("drawer-scene-id").textContent = `${sc.id} · f${frame.local_frame}`;
 
+    const yawVal = Number(ov.cam_yaw_offset_deg ?? 0);
+    const pitchVal = Number(ov.cam_pitch_offset_deg ?? 0);
+    const zoomVal = Number(ov.cam_zoom_mul ?? 1.0);
+    const fmtDeg = (v) => `${v > 0 ? "+" : ""}${Math.round(v)}°`;
+
     const cinemaControls = sc.has_cinema ? `
+      <div class="drawer-subbox">
+        <div class="drawer-subbox-head">
+          <span class="drawer-subbox-title">3D Camera Framing Nudge</span>
+          <button type="button" class="btn-sm" id="d-orbit-reset">Reset Orbit</button>
+        </div>
+        <div class="slider-field">
+          <div class="slider-head">
+            <label for="d-yaw">Orbit Yaw (-45°..+45°)</label>
+            <span class="slider-val" id="d-yaw-val">${fmtDeg(yawVal)}</span>
+          </div>
+          <input id="d-yaw" type="range" min="-45" max="45" step="1" value="${yawVal}" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-head">
+            <label for="d-pitch">Pitch (-25°..+25°)</label>
+            <span class="slider-val" id="d-pitch-val">${fmtDeg(pitchVal)}</span>
+          </div>
+          <input id="d-pitch" type="range" min="-25" max="25" step="1" value="${pitchVal}" />
+        </div>
+        <div class="slider-field">
+          <div class="slider-head">
+            <label for="d-zoom">Zoom (0.7×..1.4×)</label>
+            <span class="slider-val" id="d-zoom-val">${zoomVal.toFixed(2)}×</span>
+          </div>
+          <input id="d-zoom" type="range" min="0.7" max="1.4" step="0.05" value="${zoomVal}" />
+        </div>
+      </div>
       <div class="field-grid">
         <div class="field">
           <label for="d-fov">Camera FOV (deg)</label>
@@ -1134,6 +1585,29 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
           <input id="d-grain" type="number" step="0.005" min="0" max="0.2" value="${ov.film_grain ?? 0.035}" />
         </div>
       </div>` : `<p style="margin:0;font-size:12.5px;color:var(--text-muted);">Pure 2D Vello vector scene (no 3D cinema rig attached).</p>`;
+
+    const hasVoiceDrawer = Boolean(resolveVoiceUrl(sc));
+    const isVoicePlayingDrawer = state.playingVoiceId === sc.id && !state.animatic.playing;
+    const canRetakeVoice = state.capabilities.has("storyboard_retake_voice");
+    const typographyControls = `
+      <div class="drawer-subbox">
+        <div class="drawer-subbox-head">
+          <span class="drawer-subbox-title">On-Screen Typography</span>
+          <span style="font-size:11px;color:var(--text-faint);">Live 2D overlay nodes</span>
+        </div>
+        <div class="field">
+          <label for="d-kicker">Kicker</label>
+          <input id="d-kicker" type="text" placeholder="Top mono kicker / dateline" value="${esc(ov.kicker || "")}" />
+        </div>
+        <div class="field">
+          <label for="d-headline">Headline</label>
+          <input id="d-headline" type="text" placeholder="Primary on-screen title" value="${esc(ov.headline || "")}" />
+        </div>
+        <div class="field">
+          <label for="d-subline">Subline</label>
+          <input id="d-subline" type="text" placeholder="Lower-third caption or subline" value="${esc(ov.subline || "")}" />
+        </div>
+      </div>`;
 
     const safeHttpUrl = (u) => (typeof u === "string" && /^https?:\/\//i.test(u.trim())) ? u.trim() : null;
     const sourcesHtml = sc.sources.length
@@ -1302,9 +1776,17 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
       </div>
 
       <div class="field">
-        <label for="d-narration">Spoken Narration ${sc.speaker ? `(${esc(sc.speaker)})` : ""}</label>
+        <div class="field-label-row">
+          <label for="d-narration">Spoken Narration ${sc.speaker ? `(${esc(sc.speaker)})` : ""}</label>
+          <div class="field-label-actions">
+            ${hasVoiceDrawer ? `<button type="button" class="btn-sm ${isVoicePlayingDrawer ? "btn-active" : ""}" id="d-play-voice">${isVoicePlayingDrawer ? "Stop Voice" : "Play Voice"}</button>` : ""}
+            ${canRetakeVoice ? `<button type="button" class="btn-sm" id="d-retake-voice">Re-Take Voice Line (Fish S2)</button>` : ""}
+          </div>
+        </div>
         <textarea id="d-narration" style="min-height:60px;">${esc(ov.narration)}</textarea>
       </div>
+
+      ${typographyControls}
 
       <div class="field-grid">
         <div class="field">
@@ -1370,6 +1852,9 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     };
     bindVal("d-notes", "director_notes", false);
     bindVal("d-narration", "narration", false);
+    bindVal("d-kicker", "kicker", false);
+    bindVal("d-headline", "headline", false);
+    bindVal("d-subline", "subline", false);
     bindVal("d-dur", "duration_frames", true);
     bindVal("d-overlap", "overlap_prev_frames", true);
     bindVal("d-fov", "fov_deg", true);
@@ -1423,6 +1908,80 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     bindToggle("d-revrev", "reverse_reverb");
     bindToggle("d-tapestop", "tape_stop");
     bindToggle("d-autosfx", "auto_sfx");
+
+    const bindSlider = (id, key, valId, formatter) => {
+      const el = document.getElementById(id);
+      const outEl = document.getElementById(valId);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        const num = Number(el.value);
+        if (!Number.isFinite(num)) return;
+        ov[key] = num;
+        state.dirty[sc.id].add(key);
+        if (outEl) outEl.textContent = formatter(num);
+      });
+    };
+    bindSlider("d-yaw", "cam_yaw_offset_deg", "d-yaw-val", fmtDeg);
+    bindSlider("d-pitch", "cam_pitch_offset_deg", "d-pitch-val", fmtDeg);
+    bindSlider("d-zoom", "cam_zoom_mul", "d-zoom-val", (v) => `${v.toFixed(2)}×`);
+
+    const orbitResetBtn = document.getElementById("d-orbit-reset");
+    if (orbitResetBtn) {
+      orbitResetBtn.addEventListener("click", () => {
+        ov.cam_yaw_offset_deg = 0;
+        ov.cam_pitch_offset_deg = 0;
+        ov.cam_zoom_mul = 1.0;
+        state.dirty[sc.id].add("cam_yaw_offset_deg");
+        state.dirty[sc.id].add("cam_pitch_offset_deg");
+        state.dirty[sc.id].add("cam_zoom_mul");
+        renderDrawer();
+        showToast("Camera framing nudge reset");
+      });
+    }
+
+    const dPlayVoiceBtn = document.getElementById("d-play-voice");
+    if (dPlayVoiceBtn) {
+      dPlayVoiceBtn.addEventListener("click", () => playSceneVoice(sc.id));
+    }
+
+    const dRetakeBtn = document.getElementById("d-retake-voice");
+    if (dRetakeBtn) {
+      dRetakeBtn.addEventListener("click", async () => {
+        const text = (ov.narration || "").trim();
+        if (!text) {
+          showToast("Enter narration text before re-taking voice");
+          return;
+        }
+        dRetakeBtn.disabled = true;
+        dRetakeBtn.textContent = "Synthesizing...";
+        try {
+          const res = await fetch("/api/storyboard/retake-voice", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              scene_id: sc.id,
+              text,
+              speaker: sc.speaker || "narrator",
+            }),
+          });
+          const out = await res.json();
+          if (res.ok && out.ok && out.wav_url) {
+            state.voiceUrls[sc.id] = `${out.wav_url}${out.wav_url.includes("?") ? "&" : "?"}t=${Date.now()}`;
+            showToast(`Voice line updated (${out.mode || "Fish S2"})`);
+            renderMain();
+            renderDrawer();
+          } else {
+            showToast(`Voice re-take failed: ${out.error || res.statusText}`);
+            dRetakeBtn.disabled = false;
+            dRetakeBtn.textContent = "Re-Take Voice Line (Fish S2)";
+          }
+        } catch (_) {
+          showToast("Studio server unreachable for voice re-take");
+          dRetakeBtn.disabled = false;
+          dRetakeBtn.textContent = "Re-Take Voice Line (Fish S2)";
+        }
+      });
+    }
   }
 
   function stepDrawer(delta) {
@@ -1538,7 +2097,13 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
       const ov = state.overrides[id];
       lines.push(`## ${idx + 1}. ${id} [${ov.status.toUpperCase()}] (${ov.duration_frames}f, ${ov.transition}${ov.overlap_prev_frames ? `/${ov.overlap_prev_frames}f` : ""}${ov.look ? `, look=${ov.look}` : ""})`);
       if (ov.narration) lines.push(`- Narration: ${ov.narration}`);
+      if (ov.kicker || ov.headline || ov.subline) {
+        lines.push(`- On-Screen Text: kicker="${ov.kicker || ""}", headline="${ov.headline || ""}", subline="${ov.subline || ""}"`);
+      }
       if (ov.director_notes) lines.push(`- Director Notes: ${ov.director_notes}`);
+      if (ov.cam_yaw_offset_deg || ov.cam_pitch_offset_deg || (ov.cam_zoom_mul != null && Math.abs(ov.cam_zoom_mul - 1.0) > 1e-3)) {
+        lines.push(`- 3D Framing Nudge: yaw=${ov.cam_yaw_offset_deg || 0}°, pitch=${ov.cam_pitch_offset_deg || 0}°, zoom=${(ov.cam_zoom_mul ?? 1.0).toFixed(2)}x`);
+      }
       if (ov.j_cut_sec || ov.l_cut_sec || ov.filter_sweep !== "none" || ov.reverse_reverb || ov.tape_stop) {
         lines.push(`- Audio Transition: j_cut=${ov.j_cut_sec}s, l_cut=${ov.l_cut_sec}s, sweep=${ov.filter_sweep}, reverse_reverb=${ov.reverse_reverb}, tape_stop=${ov.tape_stop}`);
       }
@@ -1567,9 +2132,22 @@ window.__STORYBOARD_DATA__ = __STORYBOARD_JSON_PAYLOAD__;
     }
   });
 
+  document.getElementById("animatic-play-btn").addEventListener("click", () => {
+    if (state.animatic.playing) return;
+    startAnimatic();
+  });
+  document.getElementById("animatic-stop-btn").addEventListener("click", () => stopAnimatic(false));
+  document.getElementById("animatic-scrub").addEventListener("input", (e) => {
+    const idx = Number(e.target.value);
+    if (!Number.isFinite(idx)) return;
+    clearTimeout(state.animatic.timer);
+    applyAnimaticStep(idx, state.animatic.playing);
+  });
+
   window.addEventListener("keydown", (e) => {
     if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
     if (e.key === "Escape") {
+      if (state.animatic.playing || state.playingVoiceId) stopAnimatic(true);
       closeDrawer();
       document.getElementById("sidebar").classList.remove("is-open");
       document.getElementById("sidebar-close-btn").style.display = "none";

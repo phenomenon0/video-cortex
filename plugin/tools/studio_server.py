@@ -9,8 +9,10 @@ Serves a complete Video Cortex project workspace (`--project-dir`) with:
       POST /api/moodboard/save            — persist moodboard.json edits on disk
       POST /api/moodboard/repreview-looks — re-render GPU Vizvim Look Specimens on new Hero pin
       POST /api/moodboard/search          — live multi-gallery reference search & pin discovery
-  - Stage 2 Visual Storyboard live API:
+  - Stage 2 Visual Storyboard live APIs:
       POST /api/apply-direction           — cumulative direction.json merge + GPU storyboard refresh
+      POST /api/storyboard/retake-voice   — single-scene Fish S2 Pro / placeholder voice re-take
+      POST /api/storyboard/generate-captions — burn word-synced captions from voice/timeline.json into directed IR
   - Stage 3 Headless Vulkan NVENC Render + Broadcast QA APIs:
       POST /api/render                    — async GPU render + QA verification
       GET  /api/render/status             — poll live render state, fps & QA telemetry
@@ -67,6 +69,25 @@ def wrap_gpu_locks(cmd: list[str]) -> list[str]:
             *cmd,
         ]
     return cmd
+
+
+def check_agents_browser_available() -> bool:
+    bs_path = TOOLS_DIR / "browser_source.py"
+    if not bs_path.is_file():
+        return False
+    try:
+        import importlib
+
+        bs = importlib.import_module("browser_source")
+        fn = getattr(bs, "agents_browser_available", None)
+        if callable(fn):
+            res = fn()
+            if isinstance(res, dict):
+                return bool(res.get("available"))
+            return bool(res)
+        return True
+    except Exception:
+        return False
 
 
 def auto_detect_ir(project_dir: pathlib.Path, explicit: str | None) -> pathlib.Path | None:
@@ -165,6 +186,19 @@ class StudioState:
             return self.ir_path
         return auto_detect_ir(self.project_dir, None)
 
+    def base_ir_for_direction(self) -> pathlib.Path | None:
+        directed = (self.project_dir / "storyboard" / "directed_film.json").resolve()
+        if self.ir_path and self.ir_path.is_file() and self.ir_path.resolve() != directed:
+            return self.ir_path
+        for name in ["cinema_real_showcase.json", "film.json", "directed_film.json"]:
+            cand = self.project_dir / name
+            if cand.is_file():
+                return cand
+        for cand in sorted(self.project_dir.glob("*.cowrie")) + sorted(self.project_dir.glob("*.json")):
+            if cand.name not in ("moodboard.json", "storyboard.json", "direction.json", "qa_report.json", "cast_script.json"):
+                return cand
+        return self.active_ir_for_render()
+
     def build_project_snapshot(self) -> dict[str, Any]:
         mb_dir = self.project_dir / "moodboard"
         sb_dir = self.project_dir / "storyboard"
@@ -221,6 +255,8 @@ class StudioState:
             "is_landscape": width > height,
             "engine_badge": "4× MSAA 3D PBR · Contact SSAO · PCF Shadows · HDRI IBL",
             "voice_badge": f"Fish S2 Pro · {voice_count} voice clips" if voice_count > 0 else None,
+            "has_voice_timeline": (self.project_dir / "voice" / "timeline.json").is_file(),
+            "agents_browser_available": check_agents_browser_available(),
             "selected_look": mb_json.get("selected_look") or "kodak_500t",
             "palette": mb_json.get("palette") or [],
             "moodboard_count": kept_mb,
@@ -477,11 +513,15 @@ def make_handler(state: StudioState):
                         "studio": "video-cortex",
                         "project_dir": str(state.project_dir),
                         "ir": str(state.active_ir_for_render()) if state.active_ir_for_render() else None,
+                        "agents_browser_available": check_agents_browser_available(),
                         "capabilities": [
                             "moodboard_save",
                             "moodboard_repreview_looks",
                             "moodboard_search",
+                            "agents_browser_search",
                             "apply_direction",
+                            "storyboard_retake_voice",
+                            "storyboard_generate_captions",
                             "gpu_render",
                         ],
                     },
@@ -592,6 +632,7 @@ def make_handler(state: StudioState):
                 bucket = str(payload.get("bucket") or "style_world")
                 limit = max(1, min(8, int(payload.get("limit") or 3)))
                 sources = str(payload.get("sources") or "openverse,deviantart,artstation,cleveland,artic,wikimedia")
+                use_browser = bool(payload.get("use_browser", False))
                 if not query:
                     self._send_json(400, {"ok": False, "error": "Empty search query"})
                     return
@@ -599,7 +640,19 @@ def make_handler(state: StudioState):
                     import moodboard_curate as mc
 
                     src_list = [s.strip() for s in sources.split(",") if s.strip()]
+                    browser_avail = check_agents_browser_available()
+                    if use_browser and browser_avail and "agents_browser" not in src_list:
+                        src_list.append("agents_browser")
                     raw_hits = mc.search_multi_source(query, src_list, limit_per_source=limit)
+                    if "agents_browser" in src_list and browser_avail and not hasattr(mc, "search_agents_browser"):
+                        try:
+                            import importlib
+
+                            bs = importlib.import_module("browser_source")
+                            if hasattr(bs, "search_web_images_and_pages"):
+                                raw_hits.extend(bs.search_web_images_and_pages(query, limit=limit))
+                        except Exception:
+                            pass
                     hits = mc.filter_and_rank_results(query, raw_hits, max_keep=limit * 3)
                     results = []
                     for h in hits[: limit * 3]:
@@ -615,7 +668,15 @@ def make_handler(state: StudioState):
                                 "bucket": bucket,
                             }
                         )
-                    self._send_json(200, {"ok": True, "query": query, "results": results})
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "query": query,
+                            "browser_used": bool("agents_browser" in src_list and browser_avail),
+                            "results": results,
+                        },
+                    )
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
                 return
@@ -673,7 +734,7 @@ def make_handler(state: StudioState):
                 payload = self._read_json_body()
                 if payload is None:
                     return
-                ir_src = state.ir_path or auto_detect_ir(state.project_dir, None)
+                ir_src = state.base_ir_for_direction()
                 if ir_src is None:
                     self._send_json(400, {"ok": False, "error": "No source FilmIr found in project directory"})
                     return
@@ -709,6 +770,245 @@ def make_handler(state: StudioState):
                     self._send_json(200, {"ok": True, "directed_ir": str(out_ir)})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if clean == "/api/storyboard/retake-voice":
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                raw_scene_id = str(payload.get("scene_id") or "").strip()
+                safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", raw_scene_id).lstrip(".")
+                text = str(payload.get("text") or "").strip()
+                if not safe_id:
+                    self._send_json(400, {"ok": False, "error": "Missing or invalid scene_id"})
+                    return
+                if not text:
+                    self._send_json(400, {"ok": False, "error": "Narration text cannot be empty"})
+                    return
+                voice_script = TOOLS_DIR / "voice_cast.py"
+                if not voice_script.is_file():
+                    self._send_json(500, {"ok": False, "error": "voice_cast.py tool not found"})
+                    return
+
+                voice_dir = state.project_dir / "voice"
+                clips_dir = voice_dir / "clips"
+                retake_dir = voice_dir / "_retake" / safe_id
+                clips_dir.mkdir(parents=True, exist_ok=True)
+                retake_dir.mkdir(parents=True, exist_ok=True)
+
+                cast_path = state.project_dir / "cast_script.json"
+                cast_data = read_json_safe(cast_path) or {}
+                cast_map = cast_data.get("cast") if isinstance(cast_data.get("cast"), dict) else {}
+                req_speaker = str(payload.get("speaker") or "narrator").strip() or "narrator"
+                speaker_key = req_speaker
+                for ck in cast_map.keys():
+                    if ck.lower() == req_speaker.lower():
+                        speaker_key = ck
+                        break
+                if not cast_map:
+                    cast_map = {speaker_key: {"gain": 1.0, "pan": 0.0, "profile": "narrator_warm"}}
+                elif speaker_key not in cast_map:
+                    speaker_key = next(iter(cast_map.keys()))
+
+                pause_after = 0.35
+                line_title = safe_id
+                for ln in cast_data.get("lines") or []:
+                    if ln.get("id") == safe_id or ln.get("scene_id") == safe_id:
+                        pause_after = float(ln.get("pause_after_sec", 0.35))
+                        line_title = str(ln.get("title") or line_title)
+                        break
+
+                seed = int(payload.get("seed") or (int(time.time()) % 90000 + 1000))
+                single_script = {
+                    "fps": int(cast_data.get("fps") or 30),
+                    "width": int(cast_data.get("width") or 1080),
+                    "height": int(cast_data.get("height") or 1920),
+                    "cast": cast_map,
+                    "lines": [
+                        {
+                            "id": safe_id,
+                            "scene_id": safe_id,
+                            "title": line_title,
+                            "speaker": speaker_key,
+                            "pause_after_sec": pause_after,
+                            "text": text,
+                            "seed": seed,
+                        }
+                    ],
+                }
+                script_file = retake_dir / "single_script.json"
+                script_file.write_text(json.dumps(single_script, indent=2) + "\n", encoding="utf-8")
+
+                want_placeholder = bool(payload.get("placeholder", False))
+                model_dir = os.environ.get("FISH_S2_MODEL_DIR") or "/home/omen/models/fish-s2-pro"
+                fish_ready = (
+                    pathlib.Path(model_dir).is_dir()
+                    and pathlib.Path("/var/tmp/fish-s2-cuda-build/fish-s2-cli").is_file()
+                )
+                use_placeholder = want_placeholder or not fish_ready
+
+                cmd = [
+                    sys.executable,
+                    str(voice_script),
+                    "--script",
+                    str(script_file),
+                    "--out-dir",
+                    str(retake_dir),
+                    "--seed",
+                    str(seed),
+                    "--json",
+                ]
+                if use_placeholder:
+                    cmd.append("--placeholder")
+                else:
+                    cmd.extend(["--model-dir", model_dir])
+                    cmd = wrap_gpu_locks(cmd)
+
+                try:
+                    with state.lock:
+                        res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                        new_wav = retake_dir / "clips" / f"{safe_id}.wav"
+                        if not new_wav.is_file():
+                            raise RuntimeError(f"Expected WAV not produced: {new_wav}")
+                        target_wav = clips_dir / f"{safe_id}.wav"
+                        tmp_wav = clips_dir / f".{safe_id}.retake.wav"
+                        shutil.copy2(new_wav, tmp_wav)
+                        tmp_wav.replace(target_wav)
+
+                        summary_obj: dict[str, Any] = {}
+                        try:
+                            summary_obj = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                        except Exception:
+                            pass
+
+                        # Keep voice/timeline.json word timings in sync for this scene if present
+                        retake_tl = read_json_safe(retake_dir / "timeline.json") or {}
+                        main_tl_path = voice_dir / "timeline.json"
+                        main_tl = read_json_safe(main_tl_path)
+                        retake_scenes = retake_tl.get("scenes") or []
+                        if main_tl and retake_scenes:
+                            r_sc = retake_scenes[0]
+                            updated_tl = False
+                            for m_sc in main_tl.get("scenes") or []:
+                                if m_sc.get("id") == safe_id:
+                                    m_sc["spokenText"] = r_sc.get("spokenText", m_sc.get("spokenText"))
+                                    m_sc["wavDurationSec"] = r_sc.get("wavDurationSec", m_sc.get("wavDurationSec"))
+                                    m_sc["words"] = r_sc.get("words", m_sc.get("words"))
+                                    updated_tl = True
+                                    break
+                            if updated_tl:
+                                main_tl_path.write_text(json.dumps(main_tl, indent=2) + "\n", encoding="utf-8")
+
+                        # Update cast_script.json line text if present
+                        if cast_data and isinstance(cast_data.get("lines"), list):
+                            changed_cast = False
+                            for ln in cast_data["lines"]:
+                                if ln.get("id") == safe_id or ln.get("scene_id") == safe_id:
+                                    ln["text"] = text
+                                    changed_cast = True
+                                    break
+                            if changed_cast:
+                                cast_path.write_text(json.dumps(cast_data, indent=2) + "\n", encoding="utf-8")
+
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "scene_id": safe_id,
+                            "wav_url": f"/voice/clips/{safe_id}.wav",
+                            "mode": summary_obj.get("mode") or ("placeholder" if use_placeholder else "fish_s2_batch"),
+                            "duration_sec": summary_obj.get("total_sec"),
+                        },
+                    )
+                except Exception as exc:
+                    err_msg = str(exc)
+                    if isinstance(exc, subprocess.CalledProcessError):
+                        err_msg = (exc.stderr or exc.stdout or str(exc))[-400:]
+                    self._send_json(500, {"ok": False, "error": err_msg.strip()})
+                return
+
+            if clean == "/api/storyboard/generate-captions":
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                timeline_path = state.project_dir / "voice" / "timeline.json"
+                if not timeline_path.is_file():
+                    self._send_json(400, {"ok": False, "error": "No voice/timeline.json found in project directory"})
+                    return
+                ir_src = state.active_ir_for_render()
+                if ir_src is None:
+                    self._send_json(400, {"ok": False, "error": "No FilmIr found in project directory"})
+                    return
+                tl_data = read_json_safe(timeline_path) or {}
+                tl_scenes = tl_data.get("scenes") or []
+                words_count = sum(len(sc.get("words") or []) for sc in tl_scenes if isinstance(sc, dict))
+
+                sb_dir = state.project_dir / "storyboard"
+                sb_dir.mkdir(parents=True, exist_ok=True)
+                out_ir = sb_dir / "directed_film.json"
+                style = str(payload.get("style") or "editorial_karaoke").strip()
+
+                try:
+                    probe = subprocess.run(
+                        [state.vc_bin, "captions", "--help"],
+                        capture_output=True,
+                        text=True,
+                    )
+                except Exception:
+                    probe = None
+
+                if probe is not None and probe.returncode == 0:
+                    help_txt = (probe.stdout or "") + "\n" + (probe.stderr or "")
+                    cmd = [
+                        state.vc_bin,
+                        "captions",
+                        "--ir",
+                        str(ir_src),
+                        "--timeline",
+                        str(timeline_path),
+                        "--out",
+                        str(out_ir),
+                    ]
+                    if "--style" in help_txt and style:
+                        cmd.extend(["--style", style])
+                    try:
+                        with state.lock:
+                            res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "applied": True,
+                                "directed_ir": str(out_ir),
+                                "scenes_count": len(tl_scenes),
+                                "words_count": words_count,
+                                "message": f"Burned word-synced captions ({words_count} words) into {out_ir.name}",
+                                "output": (res.stdout or "").strip()[-300:],
+                            },
+                        )
+                    except Exception as exc:
+                        err_msg = str(exc)
+                        if isinstance(exc, subprocess.CalledProcessError):
+                            err_msg = (exc.stderr or exc.stdout or str(exc))[-400:]
+                        self._send_json(500, {"ok": False, "error": err_msg.strip()})
+                    return
+
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "applied": False,
+                        "status": "ready",
+                        "timeline": "/voice/timeline.json",
+                        "directed_ir": str(out_ir),
+                        "scenes_count": len(tl_scenes),
+                        "words_count": words_count,
+                        "message": (
+                            f"Timeline ready ({len(tl_scenes)} scenes, {words_count} timed words). "
+                            "`video-cortex captions` CLI subcommand will burn word-synced overlays into directed_film.json once enabled."
+                        ),
+                    },
+                )
                 return
 
             if clean == "/api/render":

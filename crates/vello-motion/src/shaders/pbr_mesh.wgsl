@@ -11,7 +11,7 @@ struct FrameUniforms {
     camera_pos: vec4<f32>,       // xyz = eye, w = 1.0
     ambient: vec4<f32>,          // rgb = ambient color, a = ambient strength
     fog: vec4<f32>,              // rgb = fog color, a = fog density
-    env_params: vec4<f32>,       // x = shadow_strength, y = ibl_strength, z = volumetric_strength, w = has_env_hdri (0/1)
+    env_params: vec4<f32>,       // x = shadow_strength, y = ibl_strength, z = volumetric_strength, w = env_hdri_mode (0=studio, 1=8bit, 2=linear_f16_hdr)
     light_pos: array<vec4<f32>, 4>,   // xyz = pos/dir, w = 1.0 if directional else 0.0
     light_col: array<vec4<f32>, 4>,   // rgb = color, a = intensity
 };
@@ -163,6 +163,9 @@ fn eval_studio_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
 // Equirectangular HDRI / Studio Environment Map lookup with roughness-filtered 5-tap blur & HDR shoulder boost
 fn sample_env_hdri_raw(uv: vec2<f32>) -> vec3<f32> {
     let s = textureSampleLevel(env_tex, env_sampler, vec2<f32>(fract(uv.x), clamp(uv.y, 0.002, 0.998)), 0.0).rgb;
+    if (frame_u.env_params.w > 1.5) {
+        return max(s, vec3<f32>(0.0));
+    }
     let lin = pow(max(s, vec3<f32>(0.0)), vec3<f32>(2.2));
     let luma = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
     // Reconstruct bright HDR specular softbox energy from 8-bit equirectangular highlights

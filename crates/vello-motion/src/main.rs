@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use vello::AaConfig;
+use vello_motion::captions::{CaptionConfig, CaptionStyle, apply_word_captions_to_film};
 use vello_motion::catalog::{
     build_engine_catalog, format_catalog_human, pick_film_scene_for_preview,
     render_look_specimen_from_image, render_look_specimen_sheet,
@@ -13,6 +14,7 @@ use vello_motion::grade::validate_grade_and_lut;
 use vello_motion::mcp::run_mcp_stdio;
 use vello_motion::layout::compute_scene_layout_with_assets;
 use vello_motion::output::VideoEncoder;
+use vello_motion::scaffold::{ScaffoldConfig, scaffold_project};
 use vello_motion::storyboard::{
     StoryboardConfig, apply_direction_to_film, generate_storyboard, load_direction_overrides,
     wrap_scene_as_film,
@@ -230,6 +232,51 @@ enum Commands {
         /// Project title displayed in the Studio hub.
         #[arg(long)]
         title: Option<String>,
+    },
+
+    /// Scaffold a clean, ready-to-direct Video Cortex film workspace (cast script, JSX, FilmIr, assets/moodboard/storyboard).
+    New {
+        /// Target project directory to create or populate.
+        out_dir: PathBuf,
+
+        /// Project / film title.
+        #[arg(long, default_value = "Untitled Video Cortex Film")]
+        title: String,
+
+        /// Aspect ratio (`9:16`, `16:9`, or `1:1`).
+        #[arg(long, default_value = "9:16")]
+        aspect: String,
+
+        /// Target frames per second (default `30`).
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+    },
+
+    /// Burn animated word-synced documentary captions from a `timeline.json` into a FilmIr JSON.
+    Captions {
+        /// Input FilmIr JSON or `.cowrie` path.
+        #[arg(long)]
+        ir: PathBuf,
+
+        /// Path to `timeline.json` containing per-scene `words[]` timing cues (from `voice_cast.py` or Whisper).
+        #[arg(long)]
+        timeline: PathBuf,
+
+        /// Output path for the captioned FilmIr JSON.
+        #[arg(long)]
+        out: PathBuf,
+
+        /// Caption style (`editorial_karaoke`, `minimal_subtitle`, or `cinema_lower_third`).
+        #[arg(long, default_value = "editorial_karaoke")]
+        style: String,
+
+        /// Max words per caption chunk (default `4`).
+        #[arg(long, default_value_t = 4)]
+        max_words: usize,
+
+        /// Optional font size override in pixels.
+        #[arg(long)]
+        font_size: Option<f64>,
     },
 
     /// Probe headless Vulkan GPU adapter without opening any window.
@@ -654,6 +701,60 @@ fn main() -> Result<()> {
             if !status.success() {
                 bail!("video-cortex studio exited with status {:?}", status.code());
             }
+        }
+        Commands::New {
+            out_dir,
+            title,
+            aspect,
+            fps,
+        } => {
+            let rep = scaffold_project(&ScaffoldConfig {
+                out_dir,
+                title,
+                aspect,
+                fps,
+            })?;
+            println!("video-cortex new complete");
+            println!("  project: {}", rep.project_dir.display());
+            println!("  files:   {}", rep.created_files.len());
+            for f in &rep.created_files {
+                println!("    - {}", f.display());
+            }
+        }
+        Commands::Captions {
+            ir,
+            timeline,
+            out,
+            style,
+            max_words,
+            font_size,
+        } => {
+            let loaded = load_input_ir(&ir)?;
+            let mut film = match loaded {
+                LoadedInput::Film { ir: f, .. } => f,
+                LoadedInput::Scene { ir: s, .. } => wrap_scene_as_film(&s),
+            };
+            let tl_text = std::fs::read_to_string(&timeline)?;
+            let mut cfg = CaptionConfig::default();
+            cfg.style = CaptionStyle::from_str_loose(&style).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Unknown caption style `{style}` (expected editorial_karaoke, minimal_subtitle, cinema_lower_third)"
+                )
+            })?;
+            cfg.max_words_per_chunk = max_words.clamp(1, 12);
+            if let Some(fs) = font_size {
+                cfg.font_size = fs;
+            }
+            let injected = apply_word_captions_to_film(&mut film, &tl_text, &cfg)?;
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, serde_json::to_string_pretty(&film)? + "\n")?;
+            println!("video-cortex captions complete");
+            println!("  style:   {} | chunks: {}", cfg.style.as_str(), injected);
+            println!("  output:  {}", out.display());
         }
         Commands::Info => {
             let gpu = HeadlessGpu::new(256, 256, AaConfig::Area)?;
